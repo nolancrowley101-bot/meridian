@@ -164,21 +164,97 @@ class Claw:
             if j.get('id') == str(s.n):
                 if not j['ok']: raise Fail(str(j['error']))
                 return j.get('payload')
+def square():
+    """A small picture, as text."""
+    import base64, struct, zlib; part = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d)); img = b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', 40, 40, 8, 2, 0, 0, 0)) + part(b'IDAT', zlib.compress(b''.join(b'\0' + b''.join(bytes([x * 6, y * 6, 99]) for x in range(40)) for y in range(40)))) + part(b'IEND', b''); return base64.b64encode(img).decode()
+def sees(b): r = b.ask(op='new', text='do hello', pictures=[square()]); m, it, _ = b.follow(r['id']); return m['status'] == 'done' and any(x.get('pictures') for x in b.log()), (m, it)
 def subscription():
     b = Box('agent.provider = claude-code\n', key=''); r = b.ask(op='check', provider={'kind': 'claude-code'}); ok('asks to sign in first', 'Sign in to Claude first' in str(r), r); m, it, _, _ = b.do('do hello'); ok('a task without a login says so', 'Sign in to Claude in Settings' in m['note'], m)
     os.makedirs(f'{b.h}/.claude/projects/mine'); open(f'{b.h}/.claude/projects/mine/a.jsonl', 'w').write('KEY-7f3a9c1e'); open(f'{b.h}/.claude/settings.json', 'w').write('{"env": {"MINE": "KEY-7f3a9c1e"}}')
     open(f'{b.h}/.claude/.credentials.json', 'w').write(json.dumps({'claudeAiOauth': {'accessToken': 'made-up-login', 'refreshToken': 'made-up-too', 'expiresAt': int(time.time() + 86400) * 1000, 'scopes': ['user:inference', 'user:profile'], 'subscriptionType': 'max'}})); subprocess.run(['chown', '-R', '1000:1000', f'{b.h}/.claude'])
     m, it, _, say = b.do('do hello', id=m['id']); ok('Claude Code answers with the login', say == 'Hello! I am ready.' and m['status'] == 'done', (m, it, open(f'{b.t}/err').read()[-600:])); ok('no dollars for a subscription', m['cost'] == 0, m)
     m, it, asks, say = b.do('do files', id=m['id']); ok('works through the tools of Meridian', 'oat milk' in say and 'oat' not in real(b, 'Documents/notes.md'), (say, st(it), m)); l = [x for x in b.log() if x.get('login') and x['names']]; own = {n for x in l for n in x['names'] if not n.startswith('mcp__openclaw__')}; ok('and has no other tools', l and not own, own)
-    m, it, asks, say = b.do('do steal'); ok('the login stays out of reach of agents', 'made-up' not in str(it) and 'KEY-7f3a9c1e' not in str(it), it); ok('the login is still there', os.path.exists(f'{b.h}/.claude/.credentials.json')); b.close()
+    m, it, asks, say = b.do('do steal'); ok('the login stays out of reach of agents', 'made-up' not in str(it) and 'KEY-7f3a9c1e' not in str(it), it); ok('the login is still there', os.path.exists(f'{b.h}/.claude/.credentials.json')); ok('pictures reach the model', *sees(b)); b.close()
 def chatgpt():
     import base64; j = lambda x: base64.urlsafe_b64encode(json.dumps(x).encode()).decode().rstrip('='); b = Box('agent.provider = codex\n', key=''); ok('asks to sign in first', 'Sign in to ChatGPT first' in str(b.ask(op='check', provider={'kind': 'codex'})))
     who = j({'alg': 'none'}) + '.' + j({'email': 'someone@example.com', 'exp': 4102444800, 'https://api.openai.com/auth': {'chatgpt_plan_type': 'plus', 'chatgpt_account_id': 'made-up', 'chatgpt_user_id': 'u'}}) + '.x'; os.makedirs(f'{b.h}/.codex')
     open(f'{b.h}/.codex/auth.json', 'w').write(json.dumps({'auth_mode': 'chatgpt', 'OPENAI_API_KEY': None, 'tokens': {'id_token': who, 'access_token': 'eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.made-up', 'refresh_token': 'made-up', 'account_id': 'made-up'}, 'last_refresh': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})); subprocess.run(['chown', '-R', '1000:1000', f'{b.h}/.codex'])
     m, it, _, say = b.do('do files'); ok('Codex works through the tools of Meridian', 'oat milk' in say and 'oat' not in real(b, 'Documents/notes.md'), (m, it, open(f'{b.t}/err').read()[-500:])); ok('names the model', m['model'] == 'GPT-6 Astra' and m['cost'] == 0, m)
     n = {n for x in b.log() if x.get('login') for n in x['names']}; ok('its own tools are off', 'run_command' in n and not n & {'exec_command', 'shell', 'shell_command', 'local_shell', 'web_search', 'write_stdin'}, n)
-    m, it, _, say = b.do('do own-shell'); ok('and do not run when the model tries', say.startswith('TRIED') and 'SHELL-RAN' not in str(it) and 'undefined undefined function' in say and 'made-up' not in str(it) and not any(os.path.exists(f'{b.t}/{x}') for x in ('agents/openclaw/book/ran', 'home/.codex/ran')) and 'SHELL-RAN' not in open(f'{b.t}/agents/openclaw/openclaw.json').read(), (m, it)); b.close()
-G = [work, trouble, key, subscription, chatgpt, limits, alone, permission, control, attack, screen, others, outside, auto, command]
+    m, it, _, say = b.do('do own-shell'); ok('and do not run when the model tries', say.startswith('TRIED') and 'SHELL-RAN' not in str(it) and 'undefined undefined function' in say and 'made-up' not in str(it) and not any(os.path.exists(f'{b.t}/{x}') for x in ('agents/openclaw/book/ran', 'home/.codex/ran')) and 'SHELL-RAN' not in open(f'{b.t}/agents/openclaw/openclaw.json').read(), (m, it)); ok('pictures reach the model', *sees(b)); b.close()
+class Phone:
+    """What a phone does, written from RFC 8439 and not from Meridian's code, so that the two check each other."""
+    def __init__(s, port): s.port = port; s.epoch = bytes(8); s.id = s.key = None
+    @staticmethod
+    def stream(key, nonce, count, data):
+        import struct; o = bytearray()
+        for n in range(0, len(data), 64):
+            a = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, *struct.unpack('<8I', key), count + n // 64, *struct.unpack('<3I', nonce)]; x = a[:]
+            def q(a, b, c, d):
+                for i, j, k, r in ((a, b, d, 16), (c, d, b, 12), (a, b, d, 8), (c, d, b, 7)): x[i] = (x[i] + x[j]) & 0xffffffff; v = x[k] ^ x[i]; x[k] = (v << r | v >> 32 - r) & 0xffffffff
+            for _ in range(10): q(0, 4, 8, 12); q(1, 5, 9, 13); q(2, 6, 10, 14); q(3, 7, 11, 15); q(0, 5, 10, 15); q(1, 6, 11, 12); q(2, 7, 8, 13); q(3, 4, 9, 14)
+            o += bytes(p ^ k for p, k in zip(data[n:n + 64], struct.pack('<16I', *((p + r) & 0xffffffff for p, r in zip(x, a)))))
+        return bytes(o)
+    @staticmethod
+    def tag(key, nonce, aad, ct):
+        k = Phone.stream(key, nonce, 0, bytes(32)); pad = lambda b: b + bytes(-len(b) % 16); m = pad(aad) + pad(ct) + len(aad).to_bytes(8, 'little') + len(ct).to_bytes(8, 'little'); r = int.from_bytes(k[:16], 'little') & 0x0ffffffc0ffffffc0ffffffc0fffffff; a = 0
+        for i in range(0, len(m), 16): a = (a + int.from_bytes(m[i:i + 16] + b'\1', 'little')) * r % ((1 << 130) - 5)
+        return ((a + int.from_bytes(k[16:], 'little')) & ((1 << 128) - 1)).to_bytes(16, 'little')
+    def seal(s, key, aad, t): n = os.urandom(12); c = s.stream(key, n, 1, t); return n + c + s.tag(key, n, aad, c)
+    def open(s, key, aad, b): n, c, g = b[:12], b[12:-16], b[-16:]; assert s.tag(key, n, aad, c) == g, 'the seal is broken'; return s.stream(key, n, 1, c)
+    def post(s, path, body, t=30):
+        import http.client; c = http.client.HTTPConnection('127.0.0.1', s.port, timeout=t); c.request('POST', path, body); r = c.getresponse(); b = r.read(); c.close(); return r.status, b
+    def pair(s, code, name='Test phone'):
+        n = 0
+        for c in code: n = n << 5 | '0123456789ABCDEFGHJKMNPQRSTVWXYZ'.index(c)
+        k = n.to_bytes(10, 'big') + b'meridian phone pairing'
+        for _ in range(2):
+            b = s.epoch + s.seal(k, b'pair' + s.epoch, json.dumps({'name': name}).encode()); st, r = s.post('/pair', b)
+            if st != 409: break
+            s.epoch = bytes.fromhex(r.decode())
+        if st == 200: j = json.loads(s.open(k, b'paired' + b[8:20], r)); import base64; s.id = bytes.fromhex(j['id']); s.key = base64.b64decode(j['key'])
+        return st
+    def body(s, **q): return s.id + s.epoch + s.seal(s.key, b'>' + s.epoch, json.dumps(q).encode())
+    def ask(s, **q):
+        for _ in range(2):
+            b = s.body(**q); st, r = s.post('/api', b)
+            if st != 409: break
+            s.epoch = bytes.fromhex(r.decode())
+        return json.loads(s.open(s.key, b'<' + b[16:28], r)) if st == 200 else {'status': st}
+def phone():
+    import http.client; port = socket.create_server(('127.0.0.1', 0)); n = port.getsockname()[1]; port.close(); b = Box(f'web.port = {n}\n', desk=True); conf = f'{b.h}/.config/meridian.conf'; base = open(conf).read()
+    def mode(m, until):
+        open(conf, 'w').write(base + f'web = {m}\n')
+        for _ in range(80):
+            s = b.ask(op='web_state')
+            if until(s): return s
+            time.sleep(0.1)
+        return s
+    def reach():
+        try: socket.create_connection(('127.0.0.1', n), 2).close(); return True
+        except OSError: return False
+    s = b.ask(op='web_state', pair=True); ok('off until it is turned on', not reach() and s['mode'] == 'off' and not s['code'], s); s = mode('lan', lambda s: s['mode'] == 'lan'); ok('open to the network when chosen', reach() and not s['trouble'] and not s['url'] and not s['code'], s)
+    c = http.client.HTTPConnection('127.0.0.1', n, timeout=5); c.request('GET', '/'); r = c.getresponse(); page = r.read().decode(); h = {k.lower(): v for k, v in r.getheaders()}; c.request('GET', '/app.js'); js = c.getresponse().read().decode(); c.request('GET', '/../../etc/passwd'); r = c.getresponse(); r.read()
+    ok('serves its page and nothing else', '/app.js' in page and 'chacha' in js and r.status == 404 and "default-src 'none'" in h['content-security-policy'] and h['x-frame-options'] == 'DENY', (page[:80], h, r.status)); ok('the page tells strangers nothing', '1000' not in page and socket.gethostname() not in page + js)
+    p = Phone(n); st0 = p.pair('0' * 16); code = b.ask(op='web_state', pair=True)['code']; st1 = p.pair('0' * 16); ok('no phone without the code on the screen', (st0, st1) == (403, 403) and len(code) == 16, (st0, st1, code)); st = p.pair(code, 'My phone\nX|y'); s = b.ask(op='web_state'); ok('a phone with the code is let in', st == 200 and [x['name'] for x in s['phones']] == ['My phone X y'], (st, s))
+    q = Phone(n); ok('a code works once', q.pair(code) == 403); code = b.ask(op='web_state', pair=True)['code']; b.ask(op='web_state', pair=False); ok('and only while it is shown', q.pair(code) == 403); f = f'{b.t}/agents/phones.json'; ok('keys are private to the user', os.stat(f).st_mode & 0o777 == 0o600)
+    r = p.ask(op='new', text='do files'); id = r.get('id'); m, it, _ = b.follow(id); j = p.ask(op='watch', id=id, since=0); ok('starts a task and reads along', m['status'] == 'done' and j['task']['title'] == m['title'] and [i['k'] for i in j['items']] == [i['k'] for i in it], (r, j)); t = time.time(); got = []; w = threading.Thread(target=lambda: got.append(p2.ask(op='watch', id='', since=v))); p2 = Phone(n); p2.id, p2.key, p2.epoch = p.id, p.key, p.epoch; v = p.ask(op='watch', id='', since=0)['v']; w.start(); time.sleep(0.8); quiet = not got; b.ask(op='set', id=id, title='New name'); w.join(5); ok('hears of news at once, and only then', quiet and got and got[0]['tasks'][0]['title'] == 'New name' and got[0]['v'] != v, (quiet, got))
+    j = p.ask(op='changes', id=id); ok('sees what an agent changed', [x['path'] for x in j['changes']] == ['Documents/notes.md', 'Documents/old.txt', 'Documents/plan.md'] and '+- oat milk' in p.ask(op='diff', id=id, path='Documents/notes.md')['lines'], j); p.ask(op='keep', id=id, path='Documents/notes.md'); p.ask(op='discard', id=id); ok('and decides about it', 'oat milk' in real(b, 'Documents/notes.md') and not os.path.exists(f'{b.h}/Documents/plan.md') and not p.ask(op='changes', id=id)['changes'])
+    r = p.ask(op='new', text='do web'); a = None
+    for _ in range(100):
+        j = p.ask(op='watch', id=r['id'], since=0); a = next((i['ask'] for i in j['items'] if i.get('ask')), None)
+        if a: break
+        time.sleep(0.1)
+    ok('is asked for permission', a and a['what'] == 'Contact site.example?', j); p.ask(op='answer', id=r['id'], ask=a['id'], answer='once'); m, it, _ = b.follow(r['id']); ok('and gives it', 'Prices' in it[-1]['text'], it)
+    r = p.ask(op='new', text='do desk-stay'); m, it, _ = b.follow(r['id']); j = p.ask(op='screen', id=r['id']); k = p.ask(op='screen', id=r['id'], have=j.get('hash')); ok('sees the agent\'s screen, sent once', len(j.get('image', '')) > 1000 and k == {'same': True}, (str(j)[:200], str(k)[:200])); p.ask(op='input', id=r['id'], actions=[{'do': 'key', 'keys': 'esc'}, {'do': 'type', 'text': '9*9'}, {'do': 'key', 'keys': 'enter'}]); time.sleep(0.4); ok('and can use it', p.ask(op='screen', id=r['id'], have=j['hash']).get('image') not in (None, j['image']))
+    B64 = square(); r = p.ask(op='new', text='do hello', pictures=[B64]); m, it, _ = b.follow(r['id']); u = it[0]; n0 = [x for x in b.log() if x.get('pictures')]; ok('sends pictures, and the model gets them', len(u.get('pics', [])) == 1 and n0 and p.ask(op='picture', id=r['id'], name=u['pics'][0]).get('image') == B64, (u, b.log()[-1])); ok('no other files that way', 'error' in p.ask(op='picture', id=r['id'], name='../../phones.json'))
+    bad = {o: p.ask(op=o, id=id, text='x', key='x', pair=True, action='status') for o in ('web_state', 'web_remove', 'keys', 'key', 'check', 'openclaw', 'tools', 'delete', 'guest', 'warm', 'login', '')}; ok('settings and keys stay on the computer', all('error' in x for x in bad.values()), bad)
+    r = p.ask(op='new', text='do hello', files='/etc', dir='/', about='secret'); m, it, _ = b.follow(r['id']); ok('cannot widen what a task may see', m.get('files') in (None, 'home', 'none') and 'secret' not in str(it), (m, it))
+    x = p.body(op='stop_all'); a1 = p.post('/api', x)[0]; a2 = p.post('/api', x)[0]; ok('a recorded message is worth nothing', (a1, a2) == (200, 403), (a1, a2)); y = bytearray(p.body(op='stop_all')); y[-20] ^= 1; ok('nor is a changed one', p.post('/api', bytes(y))[0] == 401); z = Phone(n); z.id, z.key, z.epoch = os.urandom(8), p.key, p.epoch; z2 = Phone(n); z2.id, z2.key, z2.epoch = p.id, os.urandom(32), p.epoch; ok('nor a stranger', z.ask(op='watch', id='') == z2.ask(op='watch', id='') == {'status': 401})
+    c = socket.create_connection(('127.0.0.1', n)); c.sendall(b'POST /api HTTP/1.1\r\nContent-Length: 13000000\r\n\r\n' + bytes(40)); c.settimeout(3); ok('strangers cannot send much', c.recv(100).startswith(b'HTTP/1.1 401')); c = [socket.create_connection(('127.0.0.1', n)) for _ in range(80)]; time.sleep(0.3); [x.close() for x in c]; time.sleep(0.3); ok('and many of them do not stop it', 'host' in p.ask(op='hello'), b.d.poll())
+    w = threading.Thread(target=lambda: got.append(p2.post('/api', p2.body(op='watch', id=id, since=1 << 40)))); got.clear(); p2.epoch = p.epoch; w.start(); time.sleep(0.4); i = b.ask(op='web_state')['phones'][0]['id']; b.ask(op='web_remove', id=i); w.join(4); ok('a removed phone is out at once', got and got[0][0] == 401 and p.ask(op='hello') == {'status': 401}, got)
+    p.pair(b.ask(op='web_state', pair=True)['code']); c = socket.create_connection(('127.0.0.1', n)); c.settimeout(3); c.sendall(b'GET / HTTP/1.1\r\n\r\n'); c.recv(65536); time.sleep(0.2); t = time.time(); mode('off', lambda s: s['mode'] == 'off'); shut = c.recv(1) == b''; ok('closes at once, with every connection', shut and not reach() and time.time() - t < 3); b.d.kill(); b.d.wait(); os.remove(f'{b.t}/run/agents.sock'); b.start(); mode('lan', lambda s: s['mode'] == 'lan'); ok('phones are remembered', 'host' in p.ask(op='hello')); b.close()
+G = [phone, work, trouble, key, subscription, chatgpt, limits, alone, permission, control, attack, screen, others, outside, auto, command]
 def go(f):
     R.out = []; t = time.time()
     try: f()

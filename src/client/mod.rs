@@ -141,7 +141,7 @@ pub fn run(app: &mut dyn App, id: &str, w: i32, h: i32) -> ! {
     let cfg = Config::parse(&c.cfg); let mut ui = Ui::new(Theme::new(&cfg), cfg); ui.describe = std::env::var_os("MERIDIAN_DESCRIBE").is_some() && c.shell != 0; let mut told = String::new(); let (mut title, mut menus, mut cfgs) = (String::new(), String::from("\0"), String::new());
     let mut rep: Option<(u32, Instant)> = None; let mut dirty = true; let mut scale = 0.0;
     loop {
-        if c.cfg != cfgs { cfgs = c.cfg.clone(); let g = Config::parse(&cfgs); ui.t = Theme::new(&g); let s = g.num("_scale").clamp(1.0, 4.0); ui.cfg = g; if s != scale { scale = s; c.c.send(c.surf, 8, a().i(s as i32)); } dirty = true; }
+        if c.cfg != cfgs { cfgs = c.cfg.clone(); let g = Config::parse(&cfgs); ui.t = Theme::new(&g); crate::gfx::icons::use_set(g.get("icons"), ui.t.dark); let s = g.num("_scale").clamp(1.0, 4.0); ui.cfg = g; if s != scale { scale = s; c.c.send(c.surf, 8, a().i(s as i32)); } dirty = true; }
         if let Some((w, h, m)) = c.conf.take() { if w > 0 && h > 0 { c.size = (w, h); } c.max = m; dirty = true; }
         let (pw, ph) = ((c.size.0 as f32 * scale) as i32, (c.size.1 as f32 * scale) as i32);
         if (ui.cv.w, ui.cv.h) != (pw, ph) || ui.cv.scale != scale { ui.cv = Canvas::new(pw, ph, scale); (ui.w, ui.h) = (c.size.0 as f32, c.size.1 as f32); dirty = true; }

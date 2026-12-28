@@ -177,6 +177,8 @@ impl Srv {
                         x = x.min((self.lw - ox) as i32 - ps.size.0 - 4).max(4 - ox as i32); y = y.min((self.lh - oy) as i32 - ps.size.1 - 4).max(4 - oy as i32);
                     }
                     if let Some(sf) = self.surfs.get_mut(&s) { sf.pos = (x, y); sf.popup = Some((me, id, p)); }
+                    // the first menu after a right click in an app that is not ours: ours is shown next to it
+                    if self.popups.is_empty() { self.sh.strip = if self.sh.right.is_some_and(|t| t.elapsed().as_millis() < 1500) && crate::client::ui::asks() { Some(s) } else { None }; }
                     self.popups.push(s);
                     self.send(c, id, 0, a().i(x).i(y).i(ps.size.0).i(ps.size.1));
                     let n = self.bump(); self.send(c, me, 0, a().u(n));

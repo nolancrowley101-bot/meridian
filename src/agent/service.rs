@@ -6,7 +6,7 @@ use super::model::{self, Provider};
 use super::room::{Conf, Room};
 use super::{mcp, review, tools};
 use crate::config::Config;
-use crate::json::J;
+use crate::json::{base64, J};
 use crate::jo;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -23,10 +23,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.in
 
 /// One entry in the record the user sees. `v` says when it last changed, so watchers only get news.
 struct Item { v: u64, j: J }
+/// Something the user wrote, on its way to OpenClaw. `about` is for the agent only; the pictures lie in the task's folder.
+#[derive(Default)]
+struct Msg { text: String, about: String, pics: Vec<String> }
+impl Msg {
+    fn of(t: &str) -> Msg { Msg { text: t.into(), ..Default::default() } }
+    fn full(&self) -> String { if self.about.is_empty() { self.text.clone() } else { format!("{}\n\n({})", self.text, self.about) } }
+    fn files(&self, t: &Task) -> J { J::Arr(self.pics.iter().filter_map(|n| { let b = std::fs::read(format!("{}/{n}", t.dir())).ok()?; Some(jo! {"type": "image", "mimeType": kind(&b)?.0, "fileName": n, "content": base64(&b)}) }).collect()) }
+}
+/// PNG or JPEG, by what is in it.
+pub fn kind(b: &[u8]) -> Option<(&'static str, &'static str)> { if b.starts_with(b"\x89PNG\r\n\x1a\n") { Some(("image/png", "png")) } else if b.starts_with(&[0xff, 0xd8, 0xff]) { Some(("image/jpeg", "jpg")) } else { None } }
 #[derive(Default)]
 struct State {
     title: String, created: i64, updated: i64, status: String, note: String, mode: String, files: String, net: bool, by: String, p: Provider,
-    cost: f64, tokens: u64, filled: u64, changes: usize, log: Vec<Item>, allow: Vec<String>, system: String, queue: Vec<String>, answer: Option<J>, asking: u64, v: u64, seen: bool,
+    cost: f64, tokens: u64, filled: u64, changes: usize, log: Vec<Item>, allow: Vec<String>, system: String, queue: Vec<Msg>, answer: Option<J>, asking: u64, v: u64, seen: bool,
     /// The conversation's name in OpenClaw, whether it exists there yet, whether the user has stopped it, and whether
     /// OpenClaw still has to be told so, because it was not running at that moment.
     key: String, made: bool, halt: bool, cut: bool,
@@ -154,7 +164,7 @@ fn work(t: &Arc<Task>) -> Result<Option<String>, String> {
         for q in t.with(|s| std::mem::take(&mut s.queue)) {
             asked = Some(Instant::now()); quiet = Instant::now(); { let mut l = lock(&t.live); l.ended = None; l.news = None; }
             // the id lets OpenClaw recognize a message it already has
-            let r = g.wait("chat.send", jo! {"sessionKey": &key, "message": q, "idempotencyKey": format!("{}-{}", t.id, claw::random(8)), "queueMode": "steer"}, 600, &|| t.stopped()); if r.is_err() && t.stopped() { return end(Err("stopped".into())); } r?;
+            let r = g.wait("chat.send", jo! {"sessionKey": &key, "message": q.full(), "attachments": q.files(t), "idempotencyKey": format!("{}-{}", t.id, claw::random(8)), "queueMode": "steer"}, 600, &|| t.stopped()); if r.is_err() && t.stopped() { return end(Err("stopped".into())); } r?;
         }
         { let s = lock(&t.st); if s.queue.is_empty() && !t.stopped() { drop(t.cv.wait_timeout(s, Duration::from_millis(150))); } }
         if t.stopped() { return end(Err("stopped".into())); } if g.dead() { t.with(|s| s.cut = true); return Err("OpenClaw stopped unexpectedly. Send a message to go on.".into()); }
@@ -358,20 +368,26 @@ fn create(q: &J, by: &str) -> Result<Arc<Task>, String> {
     let t = Arc::new(Task::new(&id, State { title, created: now(), updated: now(), status: "done".into(), mode, files, net: if q["net"].is_null() { c.on("agent.net") } else { q["net"].on() }, by: tools::plain(by, 40), p: Provider::load(&c), seen: true, ..Default::default() }));
     std::fs::create_dir_all(t.dir()).and_then(|_| std::fs::set_permissions(t.dir(), PermissionsExt::from_mode(0o700))).map_err(|e| format!("The task could not be saved: {e}"))?; lock(&ALL).insert(id, t.clone()); Ok(t)
 }
-fn say(t: &Arc<Task>, text: &str) -> Result<(), String> {
-    if text.trim().is_empty() { return Err("Write what you want done.".into()); } if !lock(&t.st).by.is_empty() { return Err("This record belongs to another agent.".into()); }
-    t.add(jo! {"k": "user", "text": text.trim(), "at": now()}); t.with(|s| s.queue.push(text.trim().into())); let r = go(t, false); if r.is_err() { t.with(|s| { s.queue.pop(); s.log.pop(); }); } t.save(); r
+fn say(t: &Arc<Task>, q: &J) -> Result<(), String> {
+    let text = q["text"].str().trim(); if text.is_empty() { return Err("Write what you want done.".into()); } if !lock(&t.st).by.is_empty() { return Err("This record belongs to another agent.".into()); }
+    let mut m = Msg::of(text); m.about = tools::plain(q["about"].str(), 600); let sees = Provider::load(&Config::load()).vision; let mut j = jo! {"k": "user", "text": text, "at": now()};
+    for p in q["pictures"].arr().iter().take(4) {
+        if p.str().len() > 8 << 20 { return Err("That picture is too large.".into()); } let b = crate::json::unbase64(p.str()); let ext = kind(&b).ok_or("Only PNG and JPEG pictures can be sent.")?.1;
+        let n = format!("picture-{}.{ext}", claw::random(6)); std::fs::write(format!("{}/{n}", t.dir()), &b).map_err(|e| format!("The picture could not be saved: {e}"))?; m.pics.push(n);
+    }
+    if !m.pics.is_empty() { super::web::forget_code(); j.set("pics", m.pics.iter().map(|p| J::from(p.as_str())).collect::<Vec<J>>()); if !sees { m.pics.clear(); m.about = "The user added a picture, but this model is set up without pictures, so it was not sent.".into(); j.set("unseen", true); } }
+    t.add(j); t.with(|s| s.queue.push(m)); let r = go(t, false); if r.is_err() { t.with(|s| { s.queue.pop(); s.log.pop(); }); } t.save(); r
 }
 fn changes(t: &Task) -> Result<Vec<review::Change>, String> { let c = t.conf(); let Some(b) = c.base() else { return Ok(vec![]) }; Ok(review::list(&format!("{}/up", c.store), &b, c.files == "home")) }
 fn show(c: &review::Change) -> J { jo! {"path": &c.path, "kind": match c.kind { review::Kind::Added => "added", review::Kind::Changed => "changed", _ => "deleted" }, "dir": c.dir, "size": c.size, "warn": &c.warn} }
 fn pick(t: &Task, q: &J) -> Result<Vec<review::Change>, String> { let v = changes(t)?; if q["path"].is_null() { return Ok(v); } let p = q["path"].str(); v.into_iter().find(|c| c.path == p).map(|c| vec![c]).ok_or("That change is gone.".into()) }
 
-fn answer(q: &J) -> Result<J, String> {
+pub fn answer(q: &J) -> Result<J, String> {
     let ok = || Ok(jo! {"ok": true}); let idle = |t: &Task| if t.busy.load(Relaxed) { Err("Wait until the agent has finished, or stop it first.".to_string()) } else { Ok(()) };
     match q["op"].str() {
-        "new" => { let t = create(q, "")?; if let Err(e) = say(&t, q["text"].str()) { lock(&ALL).remove(&t.id); let _ = std::fs::remove_dir_all(t.dir()); news(); return Err(e); } Ok(jo! {"id": &t.id}) }
-        "retry" => { let t = find(q)?; if !t.busy.load(Relaxed) { t.with(|s| if s.queue.is_empty() { s.queue.push("Go on from where you stopped. Check first what was already done.".into()); }); go(&t, false)?; } ok() }
-        "say" => { say(&find(q)?, q["text"].str())?; ok() }
+        "new" => { let t = create(q, "")?; if let Err(e) = say(&t, q) { lock(&ALL).remove(&t.id); let _ = std::fs::remove_dir_all(t.dir()); news(); return Err(e); } Ok(jo! {"id": &t.id}) }
+        "retry" => { let t = find(q)?; if !t.busy.load(Relaxed) { t.with(|s| if s.queue.is_empty() { s.queue.push(Msg::of("Go on from where you stopped. Check first what was already done.")); }); go(&t, false)?; } ok() }
+        "say" => { say(&find(q)?, q)?; ok() }
         "answer" => { let t = find(q)?; t.with(|s| if s.status == "asking" && s.asking == q["ask"].int() as u64 { s.answer = Some(q.clone()); Ok(()) } else { Err("That question has already been answered.".to_string()) })?; t.cv.notify_all(); ok() }
         "stop" => { find(q)?.stop(); ok() } "stop_all" => { let v: Vec<Arc<Task>> = lock(&ALL).values().cloned().collect(); let n = v.iter().filter(|t| t.busy.load(Relaxed)).count(); for t in v { t.stop(); }
             // from here on every request from OpenClaw is refused; if it does not end its side by itself, it is ended
@@ -384,13 +400,32 @@ fn answer(q: &J) -> Result<J, String> {
         "diff" => { let t = find(q)?; let c = t.conf(); let b = c.base().ok_or("There is nothing to compare.")?; let v = pick(&t, q)?; let d = v.first().and_then(|x| review::diff(&format!("{}/up", c.store), &b, x)); Ok(jo! {"text": d.is_some(), "lines": d.unwrap_or_default().into_iter().map(|(k, l)| J::from(format!("{k}{l}"))).collect::<Vec<J>>()}) }
         o @ ("keep" | "discard") => { let t = find(q)?; idle(&t)?; let v = pick(&t, q)?; let n = decide(&t, &v, o == "keep"); t.save(); Ok(jo! {"done": n?}) }
         "screen" => { let r = lock(&find(q)?.room).clone(); match r { Some(r) => { let j = r.call(jo! {"op": "watch"}, &mut |_| {})?; Ok(jo! {"image": &j["image"]}) } None => Ok(jo! {}) } }
+        "picture" => { let n = q["name"].str(); let t = find(q)?; if !lock(&t.st).log.iter().any(|i| i.j["pics"].arr().iter().any(|p| p.str() == n)) { return Err("That picture is gone.".into()); } let b = std::fs::read(format!("{}/{n}", t.dir())).map_err(|_| "That picture is gone.")?; Ok(jo! {"image": base64(&b), "type": kind(&b).map_or("", |k| k.0)}) }
         "input" => { let t = find(q)?; let r = lock(&t.room).clone().ok_or("The agent's desktop is closed.")?; r.call(jo! {"op": "act", "actions": &q["actions"], "picture": false}, &mut |_| {})?; ok() }
         "check" => { let p = Provider::from(&q["provider"]); if let Some(l) = p.login() { return if l.there() { ok() } else { Err(format!("Sign in to {} first.", l.name)) }; } let k = key(&p.key()); if p.claude() && k.is_empty() { return Err("Add a key first.".into()); } Ok(jo! {"models": model::list(&p, &k)?.into_iter().map(J::from).collect::<Vec<J>>()}) }
         // get OpenClaw going before the first message, since that takes a few seconds
         "warm" => { std::thread::spawn(|| { touch(); if claw::now().is_none() { if let Ok((g, _)) = claw::get(&|| false, true) { let k = "agent:main:warm"; let _ = g.call("sessions.create", jo! {"key": k}); forget(&g, k); } } }); ok() }
         "openclaw" => { touch(); let r = claw::get(&|| false, true); let (p, ca) = super::http::system_proxy(); let _ = ca; let env = J::Obj(p.map(|p| ("HTTPS_PROXY".to_string(), J::from(p))).into_iter().collect()); match r { Ok((g, _)) => Ok(jo! {"token": &g.token, "port": g.port as u32, "env": env}), Err(e) => { if !claw::there() { return Err(e); } claw::lay()?; Ok(jo! {"token": "", "note": format!("OpenClaw is not running. {e}"), "env": env}) } } }
         "keys" => Ok(jo! {"keys": keys().iter().filter(|k| !k.1.is_empty()).map(|k| J::from(k.0.as_str())).collect::<Vec<J>>()}), "tools" => { let (t, bad) = mcp::tools(); Ok(jo! {"tools": t, "errors": bad.into_iter().map(J::from).collect::<Vec<J>>()}) }
+        o if o.starts_with("web_") => super::web::local(q),
         _ => Err("Unknown request.".into()),
+    }
+}
+/// The summary of every task, or what is new in one task since `seen`. `Err`: that task is gone.
+fn news_of(id: &str, seen: u64, at: u64) -> Result<Option<J>, ()> {
+    if id.is_empty() { return Ok(Some(jo! {"tasks": lock(&ALL).values().map(|t| { let s = lock(&t.st); t.meta(&s) }).collect::<Vec<J>>()})); }
+    let t = lock(&ALL).get(id).cloned().ok_or(())?; let mut s = lock(&t.st); for i in &mut s.log { if i.v == u64::MAX { i.v = at.max(1); } } if s.v <= seen && seen != 0 { return Ok(None); }
+    let v: Vec<J> = s.log.iter().enumerate().filter(|(_, i)| i.v >= seen.max(1) || seen == 0).map(|(n, i)| { let mut j = i.j.clone(); j.set("i", n); j }).collect(); Ok(Some(jo! {"task": t.meta(&s), "len": s.log.len(), "items": v}))
+}
+/// The same for somebody who cannot stay connected: waits for news for a while, and says from where to go on. The list
+/// goes by its content, since it does not change with every word an agent writes.
+pub fn follow(id: &str, since: u64, gone: &dyn Fn() -> bool) -> J {
+    use std::hash::{Hash, Hasher}; let e = Instant::now(); if since > 0 { std::thread::sleep(Duration::from_millis(200)); }
+    loop {
+        let at = *lock(&NEWS.0);
+        match news_of(id, since, at) { Err(()) => return jo! {"gone": true}, Ok(None) => {} Ok(Some(mut j)) => { let v = if id.is_empty() { let mut h = std::collections::hash_map::DefaultHasher::new(); j.to_string().hash(&mut h); (h.finish() >> 12).max(1) } else { at.max(1) }; if v != since || !id.is_empty() { j.set("v", v as i64); return j; } } }
+        if e.elapsed() > Duration::from_secs(25) || gone() { return jo! {"v": since as i64}; }
+        let mut n = lock(&NEWS.0); if *n == at { n = NEWS.1.wait_timeout(n, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0; } drop(n); std::thread::sleep(Duration::from_millis(80));
     }
 }
 /// Send changes until the other side hangs up: of every task's summary, or of one task in full.
@@ -398,10 +433,7 @@ fn watch(mut c: UnixStream, q: &J) {
     let id = q["id"].str().to_string(); let mut seen = 0; let _ = c.set_write_timeout(Some(Duration::from_secs(20)));
     loop {
         let at = *lock(&NEWS.0);
-        let j = if id.is_empty() { Some(jo! {"tasks": lock(&ALL).values().map(|t| { let s = lock(&t.st); t.meta(&s) }).collect::<Vec<J>>()}) } else {
-            let Some(t) = lock(&ALL).get(&id).cloned() else { let _ = c.write_all(b"{\"gone\":true}\n"); return }; let mut s = lock(&t.st); for i in &mut s.log { if i.v == u64::MAX { i.v = at.max(1); } }
-            if s.v > seen || seen == 0 { let v: Vec<J> = s.log.iter().enumerate().filter(|(_, i)| i.v >= seen.max(1) || seen == 0).map(|(n, i)| { let mut j = i.j.clone(); j.set("i", n); j }).collect(); Some(jo! {"task": t.meta(&s), "len": s.log.len(), "items": v}) } else { None }
-        };
+        let Ok(j) = news_of(&id, seen, at) else { let _ = c.write_all(b"{\"gone\":true}\n"); return };
         if let Some(j) = j { if c.write_all(format!("{j}\n").as_bytes()).is_err() { return; } } seen = at.max(1);
         let mut n = lock(&NEWS.0); while *n == at { n = NEWS.1.wait_timeout(n, Duration::from_secs(15)).unwrap_or_else(|e| e.into_inner()).0; if super::room::readable(std::os::fd::AsRawFd::as_raw_fd(&c), 0) { return; } } drop(n);
         std::thread::sleep(Duration::from_millis(if id.is_empty() { 120 } else { 50 })); // many small changes become one
@@ -429,6 +461,7 @@ pub fn main() -> ! {
     if unsafe { libc::getuid() } == 0 { eprintln!("The agent service must not run as the administrator."); std::process::exit(1); }
     let _ = std::fs::create_dir_all(root()); for e in std::fs::read_dir(root()).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if let Some(t) = Task::load(&n) { lock(&ALL).insert(n, Arc::new(t)); } }
     std::thread::spawn(|| { for l in std::io::stdin().lock().lines() { let Ok(l) = l else { break }; if let Some((k, v)) = l.split_once(' ') { if v.trim().is_empty() { keys().remove(k); } else { keys().insert(k.into(), v.trim().into()); } mcp::forget(k); news(); } } claw::stop(false); std::process::exit(0) });
+    std::thread::spawn(super::web::run);
     // the tools OpenClaw's agents use arrive on a socket of their own, which is all that its room contains of Meridian
     let h = claw::socket(); let _ = std::fs::create_dir_all(h.trim_end_matches("/tools.sock")); let _ = std::fs::remove_file(&h); match UnixListener::bind(&h) { Ok(l) => { let _ = std::fs::set_permissions(&h, PermissionsExt::from_mode(0o600)); std::thread::spawn(move || for c in l.incoming().flatten() { std::thread::spawn(move || hand(c)); }); } Err(e) => eprintln!("{h}: {e}") }
     // schedules and chat channels need OpenClaw even when nobody has asked it anything

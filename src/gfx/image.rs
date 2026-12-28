@@ -154,6 +154,17 @@ pub fn encode_png(w: i32, h: i32, px: &[u32]) -> Vec<u8> {
     chunk(b"IHDR", &hd); chunk(b"IDAT", &z); chunk(b"IEND", b"");
     out
 }
+/// Make a picture fit into `mw` by `mh`, each new dot being the average of what it covers.
+pub fn shrink(px: &[u32], w: i32, h: i32, mw: i32, mh: i32) -> Image {
+    let k = (mw as f32 / w as f32).min(mh as f32 / h as f32).min(1.0); let (nw, nh) = (((w as f32 * k).round() as i32).max(1), ((h as f32 * k).round() as i32).max(1)); if k == 1.0 { return Image { w, h, px: px.to_vec() }; }
+    let mut out = Vec::with_capacity((nw * nh) as usize);
+    for y in 0..nh { let (y0, y1) = ((y as i64 * h as i64 / nh as i64) as i32, (((y + 1) as i64 * h as i64 + nh as i64 - 1) / nh as i64) as i32); for x in 0..nw {
+        let (x0, x1) = ((x as i64 * w as i64 / nw as i64) as i32, (((x + 1) as i64 * w as i64 + nw as i64 - 1) / nw as i64) as i32); let mut s = [0u32; 3];
+        for r in y0..y1 { for p in &px[(r * w + x0) as usize..(r * w + x1) as usize] { s[0] += p >> 16 & 255; s[1] += p >> 8 & 255; s[2] += p & 255; } }
+        let n = ((y1 - y0) * (x1 - x0)) as u32; out.push(0xff00_0000 | (s[0] / n) << 16 | (s[1] / n) << 8 | s[2] / n);
+    } }
+    Image { w: nw, h: nh, px: out }
+}
 pub fn crc32(d: &[u8]) -> u32 {
     let mut t = [0u32; 256];
     for i in 0..256u32 { let mut c = i; for _ in 0..8 { c = if c & 1 == 1 { 0xedb88320 ^ (c >> 1) } else { c >> 1 } } t[i as usize] = c }

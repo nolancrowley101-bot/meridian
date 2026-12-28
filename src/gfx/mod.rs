@@ -1,4 +1,5 @@
 //! Software 2D graphics. Everything on screen is drawn by this module: no GPU or external library needed.
+pub mod qr;
 pub mod font;
 pub mod icons;
 pub mod image;

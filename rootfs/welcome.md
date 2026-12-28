@@ -2,6 +2,7 @@
 
 Open the launcher     Ctrl + Space, or tap the Super (Windows) key
 Open Agents           Super + A
+Ask about the screen  Super + Space, or right-click anywhere
 Stop all agents       Super + Escape
 Open Terminal         Super + T
 Developer Shell       Super + Shift + T
@@ -21,8 +22,9 @@ Show all shortcuts    Super + /
 
 Change any of them, or add your own, in Settings, Shortcuts. Settings,
 Layout & Dock has six ready layouts, and you can save yours next to them.
-Everything else can be changed in Settings too. The same preferences live in one
-plain file, ~/.config/meridian.conf, and changes apply as soon as it is saved.
+Appearance has five icon sets. Everything else can be changed in Settings
+too. The same preferences live in one plain file, ~/.config/meridian.conf,
+and changes apply as soon as it is saved.
 
 # Agents
 
@@ -35,6 +37,9 @@ Super + A and describe a task, or type it into the launcher. In Terminal:
 
 They work on a copy of your files, on a desktop of their own. You look at
 the changes and choose what to keep.
+
+To control them from your phone, open Settings, Phone, choose who may open
+the website, and scan the code with the phone's camera.
 
 Agents run on OpenClaw. Its own commands are there too, for example:
 

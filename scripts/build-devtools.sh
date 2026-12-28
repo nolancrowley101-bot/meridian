@@ -16,6 +16,8 @@ C=node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl; rm -rf 
 rm -rf $R/opt/ai/node_modules/@anthropic-ai/claude-code-linux-x64 # the same program for another C library
 mkdir $R/opt/ai/bin; ln -s ../node_modules/@anthropic-ai/claude-code-linux-x64-musl/claude $R/opt/ai/bin/claude; ln -s ../$C/bin/codex $R/opt/ai/bin/codex # what agents use
 ln -s /opt/ai/node_modules/@anthropic-ai/claude-code-linux-x64-musl/claude $R/usr/bin/claude; ln -s /opt/ai/node_modules/@openai/codex/bin/codex.js $R/usr/bin/codex
+# the tunnel for the agents' website, in a folder of its own that becomes the root of the room it runs in
+mkdir -p $R/opt/cloudflared/bin $R/usr/share/licenses/cloudflared; install -m755 $B/dl/cloudflared-linux-amd64 $R/opt/cloudflared/bin/cloudflared; cp $B/dl/LICENSE $R/usr/share/licenses/cloudflared/LICENSE
 # what `pkg` sets up in an empty tree
 printf '%s\n' "$A/main" "$A/community" > $R/etc/apk/repositories; mkdir -p $R/{proc,sys,dev,run,tmp,home,var/cache/apk}; : > $R/etc/resolv.conf; : > $R/etc/machine-id
 grep -q '^user:' $R/etc/passwd || { echo 'user:x:1000:1000:User:/home/user:/bin/bash' >> $R/etc/passwd; echo 'user:x:1000:' >> $R/etc/group; }

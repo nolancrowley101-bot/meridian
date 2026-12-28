@@ -45,7 +45,7 @@ pub fn start(c: &Conf) -> Result<Child, String> {
 pub fn den(j: &J) -> Result<(Child, Arc<Mutex<Vec<u8>>>), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?; let mut k = Command::new(me); k.arg("agent-room").env_clear().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).current_dir("/"); unsafe { k.pre_exec(|| { libc::setsid(); Ok(()) }); }
     let mut k = k.spawn().map_err(|e| format!("OpenClaw could not start: {e}"))?; k.stdin.as_mut().unwrap().write_all(format!("{j}\n").as_bytes()).map_err(|e| e.to_string())?;
-    let tail: Arc<Mutex<Vec<u8>>> = Arc::default(); let t = tail.clone(); if let Some(mut e) = k.stderr.take() { std::thread::spawn(move || { let mut b = [0; 4096]; while let Ok(n) = e.read(&mut b) { if n == 0 { break; } let mut t = t.lock().unwrap(); t.extend(&b[..n]); let l = t.len(); if l > 8192 { t.drain(..l - 4096); } } }); } Ok((k, tail))
+    let tail: Arc<Mutex<Vec<u8>>> = Arc::default(); let t = tail.clone(); if let Some(mut e) = k.stderr.take() { std::thread::spawn(move || { let mut b = [0; 4096]; while let Ok(n) = e.read(&mut b) { if n == 0 { break; } let mut t = t.lock().unwrap(); t.extend(&b[..n]); let l = t.len(); if l > 65536 { t.drain(..l - 32768); } } }); } Ok((k, tail))
 }
 impl Room {
     pub fn open(c: &Conf) -> Result<Room, String> {
@@ -123,6 +123,15 @@ fn build_den(j: &J) -> Result<(), String> {
         for e in std::fs::read_dir(at("/login")).map_err(|e| e.to_string())?.flatten() { let (p, n) = (e.path().to_string_lossy().to_string(), e.file_name()); if n == j["file"].str() || n.to_string_lossy().ends_with(".lock") { continue; } match e.file_type() { Ok(t) if t.is_dir() => mount("tmpfs", &p, "tmpfs", SAFE | libc::MS_RDONLY, "mode=555,size=4k")?, Ok(t) if t.is_file() => bind("/dev/null", &p, true)?, _ => {} } }
     }
     basics(r)?; dir(&at("/run/meridian"))?; bind(&format!("{hold}/run"), &at("/run/meridian"), true)?; bind(&format!("{hold}/state"), &at("/state"), false)?; bind(&format!("{hold}/state/book"), &at(HOME), false)?; enter_tree(r)
+}
+/// The room of the program that carries the website to the internet: that one program, how to find names and check
+/// certificates, and nothing else. No storage, so it cannot keep anything either.
+fn build_tunnel(j: &J) -> Result<(), String> {
+    mount("", "/", "", libc::MS_REC | libc::MS_PRIVATE, "")?; let r = "/tmp"; let at = |p: &str| format!("{r}{p}"); let hold = "/dev/shm"; let bin = format!("{hold}/bin");
+    mount("tmpfs", hold, "tmpfs", SAFE, "mode=700,size=1m")?; dir(&bin)?; bind(j["tunnel"].str(), &bin, true)?; let file = |from: &str, to: &str| -> Result<(), String> { std::fs::write(to, "").map_err(|e| e.to_string())?; bind(from, to, true) };
+    let certs = std::fs::canonicalize("/etc/ssl/certs/ca-certificates.crt").map_err(|_| "The system's certificates are missing.")?; for (f, n) in [("/etc/resolv.conf", "resolv"), ("/etc/hosts", "hosts"), (&*certs.to_string_lossy(), "certs")] { if let Ok(b) = std::fs::read(f) { std::fs::write(format!("{hold}/{n}"), b).map_err(|e| e.to_string())?; } }
+    mount("tmpfs", r, "tmpfs", SAFE, "mode=755,size=2m")?; for d in ["/proc", "/sys", "/dev", "/run", "/tmp", "/etc/ssl/certs", "/bin", HOME] { dir(&at(d))?; } bind(&bin, &at("/bin"), true)?;
+    for (n, to) in [("resolv", "/etc/resolv.conf"), ("hosts", "/etc/hosts"), ("certs", "/etc/ssl/certs/ca-certificates.crt")] { let f = format!("{hold}/{n}"); if Path::new(&f).exists() { file(&f, &at(to))?; } } basics(r)?; enter_tree(r)
 }
 /// Build the room's file tree on a private mount and make it the root.
 fn build(k: &Conf) -> Result<(), String> {
@@ -224,7 +233,7 @@ pub fn enter() -> ! {
     match unsafe { libc::fork() } { 0 => {} p if p > 0 => parent(p), _ => die(os("fork")) }
     // process 1 of the room: ends with the service's handle, and collects processes that lost their parent
     unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0); }
-    if let Err(e) = (if den { build_den(&j) } else { build(&k) }).and_then(|_| drop_powers()) { die(e); }
+    if let Err(e) = (if !j["tunnel"].is_null() { build_tunnel(&j) } else if den { build_den(&j) } else { build(&k) }).and_then(|_| drop_powers()) { die(e); }
     match unsafe { libc::fork() } { 0 => {} p if p > 0 => { if j["quiet"].on() { // the service lets go of its end when OpenClaw should finish
             std::thread::spawn(move || { let mut b = [0u8; 64]; while unsafe { libc::read(0, b.as_mut_ptr() as _, 64) } > 0 {} unsafe { libc::kill(p, libc::SIGTERM); } std::thread::sleep(std::time::Duration::from_secs(8)); std::process::exit(1) }); }
         if den && j["quiet"].on() { let p = "/state/.run"; let _ = std::fs::remove_file(p); if let Ok(l) = std::os::unix::net::UnixListener::bind(p) { let _ = std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o600)); std::thread::spawn(move || guests(l)); } }

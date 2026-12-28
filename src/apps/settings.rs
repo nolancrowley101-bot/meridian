@@ -2,18 +2,18 @@
 use crate::client::ui::{hash, Scroll, HEADER};
 use crate::client::{App, Kind, Ui};
 use crate::config::{self, ACCENTS, ACTIONS, CORNERS, LAYOUTS};
-use crate::gfx::icons::icon;
+use crate::gfx::icons::{self, icon};
 use crate::gfx::*;
 use crate::{keys, wire::init_call};
 
-const PAGES: [(&str, &str, &str); 12] = [("appearance", "Appearance", "palette"), ("wallpaper", "Wallpaper", "image"), ("desktop", "Layout & Dock", "dock"), ("extras", "Widgets & Corners", "grid"), ("windows", "Windows", "windows"), ("agents", "Agents", "agent"), ("input", "Mouse", "desktop"), ("shortcuts", "Shortcuts", "keyboard"), ("display", "Display", "sun"), ("time", "Date & Time", "info"), ("account", "Account", "user"), ("about", "About", "meridian")];
+const PAGES: [(&str, &str, &str); 13] = [("appearance", "Appearance", "palette"), ("wallpaper", "Wallpaper", "image"), ("desktop", "Layout & Dock", "dock"), ("extras", "Widgets & Corners", "grid"), ("windows", "Windows", "windows"), ("agents", "Agents", "agent"), ("phone", "Phone", "phone"), ("input", "Mouse", "desktop"), ("shortcuts", "Shortcuts", "keyboard"), ("display", "Display", "sun"), ("time", "Date & Time", "info"), ("account", "Account", "user"), ("about", "About", "meridian")];
 const ZONES: [(&str, &str); 20] = [("UTC", "UTC0"), ("Honolulu", "HST10"), ("Anchorage", "AKST9AKDT,M3.2.0,M11.1.0"), ("Los Angeles", "PST8PDT,M3.2.0,M11.1.0"), ("Denver", "MST7MDT,M3.2.0,M11.1.0"), ("Phoenix", "MST7"), ("Chicago", "CST6CDT,M3.2.0,M11.1.0"), ("New York", "EST5EDT,M3.2.0,M11.1.0"), ("Halifax", "AST4ADT,M3.2.0,M11.1.0"), ("São Paulo", "<-03>3"), ("London", "GMT0BST,M3.5.0/1,M10.5.0"), ("Paris, Berlin, Rome", "CET-1CEST,M3.5.0,M10.5.0/3"), ("Athens, Helsinki", "EET-2EEST,M3.5.0/3,M10.5.0/4"), ("Johannesburg", "SAST-2"), ("Dubai", "<+04>-4"), ("Mumbai, Delhi", "IST-5:30"), ("Singapore, Shanghai", "<+08>-8"), ("Tokyo", "JST-9"), ("Sydney", "AEST-10AEDT,M10.1.0,M4.1.0/3"), ("Auckland", "NZST-12NZDT,M9.5.0,M4.1.0/3")];
 /// What a shortcut of the user's own can do: the start of its command, and what to say.
 const KINDS: [(&str, &str); 4] = [("launch", "Open an app"), ("exec", "Run a command"), ("launch agents new", "Give an agent a task"), ("layout", "Use a layout")];
 
-pub struct Settings { page: usize, scroll: Scroll, thumbs: Vec<(String, String, Vec<u32>)>, grab: Option<String>, note: (String, bool), find: String, own: (usize, usize, String), apps: Vec<(String, String)>, saved: String, tall: f32, pw: [String; 3], host: String, haspw: bool, msg: (String, bool), facts: Vec<(String, String)>, agents: super::settings_agents::Page }
+pub struct Settings { page: usize, scroll: Scroll, thumbs: Vec<(String, String, Vec<u32>)>, grab: Option<String>, note: (String, bool), find: String, own: (usize, usize, String), apps: Vec<(String, String)>, saved: String, tall: f32, pw: [String; 3], host: String, haspw: bool, msg: (String, bool), facts: Vec<(String, String)>, agents: super::settings_agents::Page, phone: super::phone::Phone }
 impl Settings {
-    pub fn new(a: &str) -> Settings { let page = PAGES.iter().position(|p| p.0 == a).unwrap_or(0); Settings { page, scroll: Scroll::default(), thumbs: vec![], grab: None, note: (String::new(), true), find: String::new(), own: (0, 0, String::new()), apps: vec![], saved: String::new(), tall: 0.0, pw: Default::default(), host: std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().into(), haspw: init_call("haspw").as_deref() == Ok("yes"), msg: (String::new(), true), facts: vec![], agents: Default::default() } }
+    pub fn new(a: &str) -> Settings { let page = PAGES.iter().position(|p| p.0 == a).unwrap_or(0); Settings { page, scroll: Scroll::default(), thumbs: vec![], grab: None, note: (String::new(), true), find: String::new(), own: (0, 0, String::new()), apps: vec![], saved: String::new(), tall: 0.0, pw: Default::default(), host: std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().into(), haspw: init_call("haspw").as_deref() == Ok("yes"), msg: (String::new(), true), facts: vec![], agents: Default::default(), phone: Default::default() } }
 }
 pub fn set(ui: &mut Ui, k: &str, v: impl ToString) { let v = v.to_string(); ui.cfg.set(k, &v); ui.command(&format!("set {k} {v}")); }
 fn unset(ui: &mut Ui, k: &str) { ui.cfg.map.remove(k); ui.command(&format!("unset {k}")); }
@@ -29,6 +29,16 @@ pub fn preview(ui: &mut Ui, m: Rect, l: &str) {
         ui.cv.rrect(b, if bar { 0.0 } else { 3.5 }, f); if !hid { let (n, wide) = (4, c.on("dock.titles")); let q = z - 4.0; let step = if wide { 20.0 } else { q + 3.0 }; let all = n as f32 * step; let len = if vert { b.h } else { b.w }; let from = match c.get("dock.align") { "start" => 4.0, "end" => len - all - 2.0, _ => (len - all) / 2.0 }; for i in 0..n { let o = from + i as f32 * step; ui.cv.rrect(if vert { rect(b.x + 2.0, b.y + o, q, q) } else { rect(b.x + o, b.y + 2.0, step - 3.0, q) }, 1.5, alpha(t.bg, 0.8)); } }
     }
     let r = r.inset(4.0); let g = 3.0; if c.on("tiling") { let w = (r.w - g) * c.num("tiling.main") / 100.0; let h = (r.h - g) / 2.0; for q in [rect(r.x, r.y, w, r.h), rect(r.x + w + g, r.y, r.w - w - g, h), rect(r.x + w + g, r.y + h + g, r.w - w - g, h)] { ui.cv.rrect(q, rad(3.0), a); } } else { let q = rect(r.x + r.w * 0.14, r.y + r.h * 0.08, r.w * 0.6, r.h * 0.7); ui.cv.rrect(q, rad(6.0), a); let left = c.get("window.buttons") == "left"; for i in 0..3 { let x = if left { q.x + 5.0 + i as f32 * 5.0 } else { q.right() - 5.0 - i as f32 * 5.0 }; ui.cv.circle(x, q.y + 5.0, 1.4, alpha(t.on_accent, 0.9)); } }
+}
+/// The icon sets to choose from, each with a sample. Takes 5 rows of 62.
+pub fn icon_sets(ui: &mut Ui, x: f32, y: f32, w: f32) {
+    let t = ui.t.clone(); let cur = ui.cfg.get("icons").to_string();
+    for (i, (id, n)) in icons::SETS.iter().enumerate() {
+        let q = rect(x, y + i as f32 * 62.0, w, 54.0); let on = *id == cur; let h = ui.hit(340 + i as u64, q, true); ui.kind(if on { "option, chosen" } else { "option" }, n);
+        ui.cv.rrect(q, 12.0, if h.hot && !on { t.hover } else { t.card }); ui.cv.stroke_rrect(q, 12.0, if on { 2.0 } else { 1.0 }, if on { t.accent } else { t.line }); if h.focused { ui.ring(q, 12.0); } ui.cv.text_in(rect(q.x + 18.0, q.y, 110.0, q.h), Align::Left, 14.0, Weight::Bold, t.text, n);
+        for (k, a) in ["files", "agents", "terminal", "editor", "viewer", "calculator", "store", "settings"].iter().enumerate() { let s = 38.0; let step = ((q.w - 140.0) / 8.0).min(54.0); icons::app_icon_in(&mut ui.cv, i, a, rect(q.right() - 14.0 - (8 - k) as f32 * step + (step - s), q.cy() - s / 2.0, s, s)); }
+        if h.clicked { set(ui, "icons", id); }
+    }
 }
 pub struct Row { pub x: f32, pub y: f32, pub w: f32 }
 impl Row {
@@ -98,7 +108,7 @@ impl App for Settings {
                 for (i, d) in [false, true].iter().enumerate() { let q = rect(c.x + i as f32 * (cw + 16.0), c.y, cw, 120.0); let h = ui.hit(300 + i as u64, q, true); let (a, b, k) = if *d { (rgb(0x16181d), rgb(0x282b32), rgb(0x5a6170)) } else { (rgb(0xdfe5ee), rgb(0xffffff), rgb(0xc9d0da)) }; ui.cv.rrect(q, 12.0, a); let m = rect(q.x + 24.0, q.y + 18.0, q.w - 48.0, 72.0); ui.cv.rrect(m, 8.0, b); for z in 0..3 { ui.cv.circle(m.x + 12.0 + z as f32 * 10.0, m.y + 11.0, 3.0, [rgb(0xf4645c), rgb(0xf2b73f), rgb(0x3fc45c)][z]); } ui.cv.rrect(rect(m.x + 12.0, m.y + 26.0, m.w * 0.5, 7.0), 3.5, k); ui.cv.rrect(rect(m.x + 12.0, m.y + 40.0, m.w * 0.7, 7.0), 3.5, k); ui.cv.rrect(rect(m.x + 12.0, m.y + 54.0, 36.0, 9.0), 4.5, t.accent); ui.cv.text_in(rect(q.x, q.bottom() - 26.0, q.w, 20.0), Align::Center, 13.0, Weight::Medium, if *d { rgb(0xeceef2) } else { rgb(0x1b1e24) }, if *d { "Dark" } else { "Light" }); if t.dark == *d || h.focused { ui.cv.stroke_rrect(q.inset(-3.0), 15.0, 2.0, t.accent); } if h.clicked { dark = *d; } }
                 if dark != t.dark { set(ui, "theme", if dark { "dark" } else { "light" }); } c.y += 142.0; c.head(ui, "Accent color"); c.card(ui, 1); let cur = ui.cfg.get("accent").to_string();
                 for (i, (a, n)) in ACCENTS.iter().enumerate() { let q = rect(c.x + 14.0 + i as f32 * 42.0, c.y + 9.0, 32.0, 32.0); let h = ui.hit(320 + i as u64, q, true); let col = rgb(u32::from_str_radix(&a[1..], 16).unwrap()); ui.cv.circle(q.cx(), q.cy(), 13.0, col); if *a == cur { ui.cv.stroke_rrect(q, 16.0, 2.0, col); ui.cv.text_in(rect(c.x, c.y, w - 16.0, 50.0), Align::Right, 13.0, Weight::Regular, t.dim, n); } else if h.hot || h.focused { ui.cv.stroke_rrect(q, 16.0, 1.5, t.dim); } if h.clicked { set(ui, "accent", a); } } c.y += 72.0;
-                c.head(ui, "Interface"); c.card(ui, 1); c.toggle(ui, "Animations", "animations");
+                c.head(ui, "Icons"); icon_sets(ui, c.x, c.y, w); c.y += 328.0; c.head(ui, "Interface"); c.card(ui, 1); c.toggle(ui, "Animations", "animations");
             }
             "wallpaper" => {
                 if self.thumbs.is_empty() { for (n, l) in wallpaper::NAMES { self.thumbs.push((n.into(), l.into(), wallpaper::render(n, 240, 150))); } let d = format!("{}/Pictures", crate::config::home()); for e in std::fs::read_dir(d).into_iter().flatten().flatten().take(60) { let p = e.path().to_string_lossy().into_owned(); if p.to_lowercase().ends_with(".png") && self.thumbs.len() < 12 && image::load(&p).is_some() { self.thumbs.push((p.clone(), e.file_name().to_string_lossy().trim_end_matches(".png").into(), wallpaper::render(&p, 240, 150))); } } }
@@ -132,6 +142,7 @@ impl App for Settings {
                 c.head(ui, "Behavior"); c.card(ui, 3); c.pick(ui, "Open new windows", "window.open", &[("center", "Centered"), ("max", "Maximized")]); c.pick(ui, "Choose a window by", "window.focus", &[("click", "Clicking"), ("hover", "Pointing")]); c.toggle(ui, "Snap when dragged to a screen edge", "snap"); c.y += 22.0;
                 c.head(ui, "Tiling"); c.card(ui, 4); c.toggle(ui, "Arrange windows automatically", "tiling"); c.list(ui, "Arrangement", "tiling.layout", &crate::server::shell::TILINGS); c.slide(ui, "Size of the main window (%)", "tiling.main", 20.0, 80.0, 5.0); c.slide(ui, "Gap between windows", "tiling.gap", 0.0, 40.0, 2.0); c.y += 12.0; c.y += ui.para(c.x, c.y, w, "Hold the Super (Windows) key and drag anywhere in a window to move it. Drag a tiled window onto another to swap them.");
             }
+            "phone" => self.phone.page(ui, &mut c),
             "agents" => { self.agents.draw(ui, &mut c); c.y = top + self.agents.h.max(400.0); }
             "input" => { c.card(ui, 2); c.slide(ui, "Pointer speed", "mouse.speed", 0.3, 3.0, 0.1); c.toggle(ui, "Natural scrolling", "mouse.natural-scroll"); c.y += 12.0; ui.para(c.x, c.y, w, "Natural scrolling moves content in the same direction as your fingers."); }
             "shortcuts" => self.shortcuts(ui, &mut c),

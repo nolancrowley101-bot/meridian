@@ -12,7 +12,11 @@ impl Key { pub fn chord(&self) -> String { keys::chord(self.code, self.mods & !k
 pub enum Act { Move, Maximize, Close, Copy(String), Notify(String, String), Command(String) }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind { Plain, Primary, Danger, Ghost }
-struct Popup { id: u64, items: Vec<String>, r: Rect, sel: Option<usize>, hover: Option<usize>, fresh: bool }
+struct Popup { id: u64, items: Vec<String>, r: Rect, sel: Option<usize>, hover: Option<usize>, fresh: bool, ask: bool }
+/// What every menu under the right mouse button ends with.
+pub const ASK: &str = "Ask Your Agent";
+/// An agent on its own desktop has nobody to ask.
+pub fn asks() -> bool { static A: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *A.get_or_init(|| std::env::var_os("MERIDIAN_ROOM").is_none()) }
 #[derive(Default, Clone)]
 pub struct Edit { pub cur: usize, pub anchor: usize, off: f32 }
 #[derive(Default, Clone, Copy)]
@@ -48,6 +52,8 @@ impl Ui {
     fn keep_focus(&self) -> bool { false }
     pub fn end(&mut self) {
         self.cv.clip = self.cv.full(); if let Some(l) = self.tip.take() { let (t, l) = (self.t.clone(), font::ellipsize(&l, 12.5, Weight::Regular, self.w * 0.7)); let r = rect(8.0, self.h - 32.0, font::width(&l, 12.5, Weight::Regular) + 20.0, 24.0); self.cv.rrect(r, 7.0, if t.dark { rgb(0x363a43) } else { rgb(0xe9ecf0) }); self.cv.text_in(r, Align::Center, 12.5, Weight::Regular, t.text, &l); }
+        // a right click that means nothing to the app still opens a menu
+        if self.rpressed && self.popup.is_none() && asks() { self.command(if self.mouse.1 < HEADER { "window-menu" } else { "ask-menu" }); }
         self.draw_popup();
         if self.keys.iter().any(|k| k.code == keys::TAB) && !self.order.is_empty() && !self.used {
             let n = self.order.len(); let i = self.focus.and_then(|f| self.order.iter().position(|o| *o == f)); let back = self.mods & keys::SHIFT != 0;
@@ -74,7 +80,7 @@ impl Ui {
         if focused && tab && self.ring && self.keys.iter().any(|k| (k.code == keys::ENTER || k.code == 57) && k.mods == 0) { clicked = true; self.keys.clear(); }
         Hit { hot: hot && (self.held.is_none() || held), held: held && hot, clicked, focused: focused && self.ring }
     }
-    fn note(&mut self, r: Rect, kind: &str, label: &str) { if self.describe && self.blocked == 0 && self.cv.shows(r) { self.controls.push((r, kind.into(), label.into())); } }
+    pub fn note(&mut self, r: Rect, kind: &str, label: &str) { if self.describe && self.blocked == 0 && self.cv.shows(r) { self.controls.push((r, kind.into(), label.into())); } }
     /// Say more about the control that was just placed.
     pub fn kind(&mut self, kind: &str, label: &str) { if self.describe { if let Some(c) = self.controls.last_mut() { c.1 = kind.into(); c.2 = label.into(); } } }
     /// Forget what lies under a dialog or menu that now covers the window.
@@ -129,9 +135,10 @@ impl Ui {
         if let Some(i) = self.pick(id) { if i != *sel { *sel = i; return true; } } false
     }
     /// Open a popup menu; the choice arrives through `pick` with the same id.
-    pub fn menu(&mut self, id: u64, items: Vec<String>, x: f32, y: f32, minw: f32, sel: Option<usize>) {
+    pub fn menu(&mut self, id: u64, mut items: Vec<String>, x: f32, y: f32, minw: f32, sel: Option<usize>) {
+        let ask = self.rpressed && asks(); if ask { items.extend(["-".into(), ASK.into()]); }
         let w = items.iter().map(|s| font::width(s, 13.5, Weight::Regular) + 48.0).fold(minw.max(140.0), f32::max); let h = (items.len() as f32 * 28.0 + 12.0).min(self.h - 12.0);
-        self.popup = Some(Popup { id, items, r: rect(x.min(self.w - w - 6.0).max(6.0), y.min(self.h - h - 6.0).max(6.0), w, h), sel, hover: None, fresh: true }); self.again = true;
+        self.popup = Some(Popup { id, items, r: rect(x.min(self.w - w - 6.0).max(6.0), y.min(self.h - h - 6.0).max(6.0), w, h), sel, hover: None, fresh: true, ask }); self.again = true;
     }
     pub fn pick(&mut self, id: u64) -> Option<usize> { if self.picked.is_some_and(|p| p.0 == id) { self.picked.take().map(|p| p.1) } else { None } }
     fn draw_popup(&mut self) {
@@ -143,6 +150,7 @@ impl Ui {
         for k in std::mem::take(&mut self.keys) { match k.code { keys::ESC => done = true, keys::DOWN => p.hover = Some(p.hover.map_or(0, |h| (h + 1) % n)), keys::UP => p.hover = Some(p.hover.map_or(n - 1, |h| (h + n - 1) % n)), keys::ENTER => { if let Some(h) = p.hover { self.picked = Some((p.id, h)); } done = true; } _ => {} } }
         for i in off..(off + vis).min(n) { let q = at(i - off); let on = p.hover == Some(i); if p.items[i] != "-" { self.note(q, "menu item", &p.items[i]); } if p.items[i] == "-" { self.cv.fill(rect(q.x + 6.0, q.cy(), q.w - 12.0, 1.0), t.line); continue; } if on { self.cv.rrect(q, 6.0, t.accent); } let c = if on { t.on_accent } else { t.text }; if p.sel == Some(i) { icon(&mut self.cv, "check", q.x + 13.0, q.cy(), 14.0, c); } self.cv.text_in(rect(q.x + 26.0, q.y, q.w - 30.0, q.h), Align::Left, 13.5, Weight::Regular, c, &p.items[i]); }
         if (self.pressed || self.rpressed) && !p.fresh { if let Some(h) = m { if p.items[h] != "-" { self.picked = Some((p.id, h)); done = true; } } else { done = true; } }
+        if p.ask && self.picked == Some((p.id, n - 1)) { self.picked = None; self.command("ask-agent"); }
         p.fresh = false; if done { self.again = true; self.held = None; } else { self.popup = Some(p); }
     }
 

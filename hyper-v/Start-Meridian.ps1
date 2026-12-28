@@ -5,6 +5,10 @@
   Run in PowerShell as administrator, with meridian.iso in the same folder (or its parts, meridian.iso.001 and so on):
       powershell -ExecutionPolicy Bypass -File .\Start-Meridian.ps1
   It only ever creates or starts the machine with the given name. It never deletes or changes another machine or disk.
+.PARAMETER Lan
+  Puts the machine in your home network, so that your phone can reach its agent website there. Without it, the machine is
+  on Hyper-V's own network, which only this PC can see. Works for a new and for an existing machine. If Hyper-V has no
+  external switch yet, one named "Meridian LAN" is made, which interrupts this PC's network for a few seconds.
 .EXAMPLE
   .\Start-Meridian.ps1 -Generation 1 -Width 1280 -Height 800
 #>
@@ -19,6 +23,7 @@ param(
     [int]$Width = 1600,
     [int]$Height = 900,
     [ValidateRange(10, 600)][int]$WatchSeconds = 45,
+    [switch]$Lan,
     [switch]$NoWindow
 )
 $ErrorActionPreference = 'Stop'
@@ -34,10 +39,23 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this from PowerShell opened with "Run as administrator".'
 }
 
+# A switch that is connected to the home network: one that exists, or a new one on the adapter that leads to the internet
+function Get-HomeSwitch {
+    $found = Get-VMSwitch -SwitchType External -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { return $found.Name }
+    $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } |
+        Where-Object { Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -Physical -ErrorAction SilentlyContinue } | Select-Object -First 1
+    if (-not $route) { throw 'No network adapter of this PC leads to a home network, so -Lan cannot be used. Leave it out, and choose Everywhere in Meridian.' }
+    $adapter = Get-NetAdapter -InterfaceIndex $route.InterfaceIndex
+    Write-Host "Making the switch 'Meridian LAN' on '$($adapter.Name)'. The network of this PC stops for a few seconds."
+    (New-VMSwitch -Name 'Meridian LAN' -NetAdapterName $adapter.Name -AllowManagementOS $true).Name
+}
+
 $pipe = "meridian-$($Name -replace '[^A-Za-z0-9]', '')"
 $vm = Get-VM -Name $Name -ErrorAction SilentlyContinue
 if ($vm) {
     Write-Host "Using the existing machine '$Name' with the disc it already has. To try a newer meridian.iso next to it, add another name, for example: -Name Meridian3"
+    if ($Lan) { Connect-VMNetworkAdapter -VMName $Name -SwitchName (Get-HomeSwitch) }
 } else {
     if (-not (Test-Path -LiteralPath $Iso)) {
         # the disc image is large, so it may come in parts that belong together
@@ -65,8 +83,8 @@ if ($vm) {
     try {
         Set-VM -Name $Name -ProcessorCount $Processors -StaticMemory
         try { Set-VM -Name $Name -AutomaticCheckpointsEnabled $false } catch { Write-Verbose 'This version of Windows has no automatic checkpoints.' }
-        $switch = Get-VMSwitch -ErrorAction SilentlyContinue | Sort-Object { $_.Name -ne 'Default Switch' } | Select-Object -First 1
-        if ($switch) { Connect-VMNetworkAdapter -VMName $Name -SwitchName $switch.Name }
+        $switch = if ($Lan) { Get-HomeSwitch } else { (Get-VMSwitch -ErrorAction SilentlyContinue | Sort-Object { $_.Name -ne 'Default Switch' } | Select-Object -First 1).Name }
+        if ($switch) { Connect-VMNetworkAdapter -VMName $Name -SwitchName $switch }
         else { Write-Warning 'No virtual switch was found, so the machine will have no network.' }
 
         if ($Generation -eq 2) {

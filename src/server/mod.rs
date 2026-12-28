@@ -79,6 +79,7 @@ pub fn run() -> ! {
         for i in &ids { let c = &s.clients[i].conn; add(c.fd, libc::POLLIN | if c.pending() > 0 { libc::POLLOUT } else { 0 }); }
         for f in s.be.fds() { add(f, libc::POLLIN); }
         let busy = s.animating();
+        let at = s.strip(); if at != s.sh.strip_at { for r in [at, s.sh.strip_at].into_iter().flatten() { s.damage_r(r.inset(-28.0)); } s.sh.strip_at = at; s.sh.strip_hot = false; }
         let wait = if !s.damage.is_empty() || s.want_frame || busy { if s.be.ready() { 0 } else { 8 } } else if s.calm.is_some() { 20 } else { s.sh.next_tick() };
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait); }
         if let Ok((c, _)) = l.accept() { use std::os::fd::IntoRawFd; s.accept(c.into_raw_fd()); }
@@ -109,7 +110,7 @@ impl Srv {
     // ---- configuration ----
     pub fn apply_config(&mut self, first: bool) {
         if !first { let m = self.cfg.get("display.mode").to_string(); if !m.is_empty() { self.be.set_mode(&m); } }
-        self.th = Theme::new(&self.cfg); self.sh.binds = self.cfg.hotkeys();
+        self.th = Theme::new(&self.cfg); icons::use_set(self.cfg.get("icons"), self.th.dark); self.sh.binds = self.cfg.hotkeys();
         let last = self.cfg.workspaces() - 1; for w in &mut self.wins { w.ws = w.ws.min(last); } if self.ws > last { self.ws = last; self.focus_top(); }
         let (w, h) = self.be.size();
         let sc = match self.cfg.num("scale") as i32 { 1 => 1.0, 2 => 2.0, _ => if h >= 1700 { 2.0 } else { 1.0 } };
@@ -431,7 +432,8 @@ impl Srv {
     pub fn pointer(&mut self) {
         let shell = self.buttons == 0 && self.shell_motion();
         if self.buttons > 0 && self.sh.pressed { self.shell_motion(); return; }
-        if shell { self.ptr_leave(); self.set_cursor(1); return; }
+        let on = self.strip().is_some_and(|r| r.contains(self.mx, self.my)); if on != self.sh.strip_hot { self.sh.strip_hot = on; if let Some(r) = self.strip() { self.damage_r(r.inset(-2.0)); } }
+        if shell || (on && self.buttons == 0) { self.ptr_leave(); self.set_cursor(1); return; }
         if self.buttons == 0 && !self.popups.iter().any(|_| true) {
             if self.cfg.get("window.focus") == "hover" { if let Some(s) = self.frame_at().map(|w| w.sid) { if self.kb_focus != Some(s) { self.focus_to(Some(s), false); } } }
             if let Some(w) = self.frame_at() {
@@ -469,12 +471,14 @@ impl Srv {
         if down { self.buttons += 1 } else { self.buttons = self.buttons.saturating_sub(1) }
         if self.grab.is_some() { if !down && self.buttons == 0 { self.end_grab(); } return; }
         if down && self.buttons == 1 {
+            if self.strip().is_some_and(|r| r.contains(self.mx, self.my)) { self.drop_popups(); self.sh.pressed = true; return self.command("ask-agent"); }
+            if b == 0x111 { self.remember(); } self.sh.right = (b == 0x111).then(Instant::now);
             let dbl = self.last_click.0.elapsed() < Duration::from_millis(400) && (self.last_click.1 - self.mx).abs() + (self.last_click.2 - self.my).abs() < 6.0;
             self.last_click = (if dbl { self.start } else { Instant::now() }, self.mx, self.my);
             if self.shell_press(b) { self.sh.pressed = true; return; }
             // clicking elsewhere dismisses client menus
             if !self.popups.is_empty() && !self.surface_at(self.mx, self.my).is_some_and(|h| self.popups.contains(&self.root_of(h.0))) {
-                for p in self.popups.clone().into_iter().rev() { if let Some(sf) = self.surfs.get(&p) { if let Some((_, id, _)) = sf.popup { let c = sf.client; self.send(c, id, 1, a()); } } }
+                self.drop_popups();
                 return;
             }
             let hit = self.frame_at().map(|w| (w.sid, self.edges(w), self.win_button(w), w.deco, my_in_title(w, self.my), w.state, w.r));
@@ -496,6 +500,7 @@ impl Srv {
         }
         if !down && self.buttons == 0 { self.pointer(); }
     }
+    fn drop_popups(&mut self) { for p in self.popups.clone().into_iter().rev() { if let Some(sf) = self.surfs.get(&p) { if let Some((_, id, _)) = sf.popup { let c = sf.client; self.send(c, id, 1, a()); } } } }
     fn scroll(&mut self, x: f32, y: f32) {
         if self.shell_scroll(y) { return; }
         if let Some((s, ..)) = self.ptr_focus {
@@ -581,6 +586,7 @@ impl Srv {
         if let Some(f) = self.snap_hint { let wa = self.work_area(); let r = rect(wa.x + wa.w * f[0], wa.y + wa.h * f[1], wa.w * f[2], wa.h * f[3]).inset(8.0); cv.rrect(r, 14.0, alpha(self.th.accent, 0.28)); cv.stroke_rrect(r, 14.0, 2.0, alpha(self.th.accent, 0.9)); }
         self.draw_shell(cv, full);
         for p in &self.popups { if let Some(o) = self.origin(*p) { self.draw_tree(cv, *p, o.0, o.1, 0.0); } }
+        self.draw_strip(cv);
         self.draw_cursor(cv);
     }
     fn cv_rect(&self, r: Rect) -> IRect { let s = self.scale; IRect::new((r.x * s).ceil() as i32, (r.y * s).ceil() as i32, ((r.x + r.w) * s).floor() as i32, ((r.y + r.h) * s).floor() as i32) }

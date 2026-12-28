@@ -1,9 +1,10 @@
-//! Meridian's icon set: line icons on a 24-unit grid, and squircle app icons.
+//! Meridian's icons: line symbols on a 24-unit grid, and app icons in five sets the user can choose from.
 use super::path::{stroke_mask, Mask};
-use super::{mix, rgb, Canvas, Color, Path, Rect};
+use super::{alpha, mix, rect, rgb, Canvas, Color, Path, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 pub fn data(name: &str) -> &'static str {
     match name {
@@ -61,21 +62,42 @@ pub fn data(name: &str) -> &'static str {
         "sparkle" => "M12 3C12.8 8.5 15.5 11.2 21 12C15.5 12.8 12.8 15.5 12 21C11.2 15.5 8.5 12.8 3 12C8.5 11.2 11.2 8.5 12 3Z",
         "dock" => "R3 4 18 16 2.5M7 16.5H17",
         "eye" => "M2.5 12C5 7.5 8 5.5 12 5.5C16 5.5 19 7.5 21.5 12C19 16.5 16 18.5 12 18.5C8 18.5 5 16.5 2.5 12ZO12 12 3",
+        "eye-off" => "M4 4L20 20M9.3 5.8Q10.6 5.5 12 5.5C16 5.5 19 7.5 21.5 12Q20.4 14 18.9 15.4M14.6 18.2Q13.4 18.5 12 18.5C8 18.5 5 16.5 2.5 12Q3.9 9.5 5.7 7.9M10 10.2Q9.2 11 9.2 12Q9.2 14.8 12 14.8Q13 14.8 13.8 14",
+        "phone" => "R7 2.5 10 19 2.8M10.8 18.6H13.2",
         "agent" => "R4.5 8 15 11.5 4M12 8V4.5M12 4.5V4.4M9.3 12.6V14.4M14.7 12.6V14.4M2.2 12.5V15M21.8 12.5V15",
         "meridian" => "O12 12 9M12 3C7.5 7 7.5 17 12 21M12 3C16.5 7 16.5 17 12 21",
         _ => "R4 4 16 16 3",
     }
 }
 
+/// The icon sets: the name in the preferences, and what to call it.
+pub const SETS: [(&str, &str); 5] = [("meridian", "Meridian"), ("round", "Round"), ("outline", "Outline"), ("glass", "Glass"), ("pixel", "Pixel")];
+static SET: AtomicUsize = AtomicUsize::new(0);
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Which set to draw from now on, and whether on light or dark surfaces.
+pub fn use_set(name: &str, dark: bool) { LIGHT.store(!dark, Relaxed); SET.store(SETS.iter().position(|s| s.0 == name).unwrap_or(0), Relaxed); }
+
 thread_local!(static CACHE: RefCell<HashMap<(String, u32, u32), Rc<Mask>>> = RefCell::new(HashMap::new()));
 
-/// Line icon centered at (cx, cy) in a `size` box.
-pub fn icon(c: &mut Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color) { icon_w(c, name, cx, cy, size, 1.8, color) }
+/// Line symbol centered at (cx, cy) in a `size` box, in the style of the set in use.
+pub fn icon(c: &mut Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color) { icon_in(c, SET.load(Relaxed), name, cx, cy, size, color) }
+fn icon_in(c: &mut Canvas, set: usize, name: &str, cx: f32, cy: f32, size: f32, color: Color) {
+    match set { 1 => icon_w(c, name, cx, cy, size, 2.2, color), 2 => icon_w(c, name, cx, cy, size, 1.35, color), 4 => pixels(c, name, cx, cy, size, color), _ => icon_w(c, name, cx, cy, size, 1.8, color) }
+}
 pub fn icon_w(c: &mut Canvas, name: &str, cx: f32, cy: f32, size: f32, weight: f32, color: Color) {
     let k = size * c.scale / 24.0;
     let m = CACHE.with(|h| h.borrow_mut().entry((name.into(), (k * 1000.0) as u32, (weight * 100.0) as u32)).or_insert_with(|| Rc::new(stroke_mask(&Path::parse(data(name)), weight, k))).clone());
     let (x, y) = (((cx - size / 2.0) * c.scale).round() as i32, ((cy - size / 2.0) * c.scale).round() as i32);
     c.mask(&m, x + m.x, y + m.y, color);
+}
+/// The same symbol made of 16 by 16 dots.
+fn pixels(c: &mut Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color) {
+    let d = (size * c.scale / 16.0).round().max(1.0) as i32;
+    let m = CACHE.with(|h| h.borrow_mut().entry((name.into(), d as u32, u32::MAX)).or_insert_with(|| {
+        let m = stroke_mask(&Path::parse(data(name)), 1.9, 16.0 / 24.0); let (w, h) = (m.w * d, m.h * d);
+        let a = (0..w * h).map(|i| if m.cov[((i / w / d) * m.w + (i % w) / d) as usize] > 104 { 255 } else { 0 }).collect(); Rc::new(Mask { x: m.x * d, y: m.y * d, w, h, cov: a })
+    }).clone());
+    let (x, y) = ((cx * c.scale).round() as i32 - 8 * d, (cy * c.scale).round() as i32 - 8 * d); c.mask(&m, x + m.x, y + m.y, color);
 }
 
 /// (top color, bottom color, symbol) for each built-in app.
@@ -92,21 +114,300 @@ pub fn app_style(id: &str) -> (Color, Color, &'static str) {
         "welcome" => (rgb(0x7f8cff), rgb(0x4038c9), "sparkle"),
         "installer" => (rgb(0x4fd6d6), rgb(0x0b7f94), "drive"),
         "store" => (rgb(0xff7fae), rgb(0xd72c74), "store"),
+        "devshell" => (rgb(0x3fb5a3), rgb(0x0e5f5c), "terminal"),
+        "claude-code" => (rgb(0xf2a988), rgb(0xc7623c), "sparkle"),
+        "codex" => (rgb(0x8e9bb0), rgb(0x39445a), "cpu"),
         "launcher" => (rgb(0x7c8596), rgb(0x3d4553), "grid"),
         "trash" => (rgb(0xe9edf3), rgb(0xb7c0cd), "trash"),
         _ => (rgb(0x8d9bff), rgb(0x5a55d6), "window"),
     }
 }
-pub fn app_icon(c: &mut Canvas, id: &str, r: Rect) {
-    let (a, b, sym) = app_style(id);
-    let (cx, cy, rad) = (r.cx(), r.cy(), r.w / 2.0 * 0.94);
-    c.fill_path_grad(&Path::squircle(cx, cy, rad), a, b);
-    // a faint light edge along the top gives the tile its shape on dark wallpapers
-    let p = Path::squircle(cx, cy, rad - 0.5);
-    let m = stroke_mask(&p, 0.9, c.scale);
-    let old = c.push_clip(super::rect(r.x, r.y, r.w, r.h * 0.45));
-    c.mask(&m, m.x, m.y, super::alpha(rgb(0xffffff), 0.30));
-    c.clip = old;
-    let fg = if id == "trash" { rgb(0x4a5566) } else { rgb(0xffffff) };
-    icon_w(c, sym, cx, cy, r.w * 0.54, 1.9, mix(fg, b, 0.04));
+pub fn app_icon(c: &mut Canvas, id: &str, r: Rect) { app_icon_in(c, SET.load(Relaxed), id, r) }
+/// The icon of an app from one particular set.
+pub fn app_icon_in(c: &mut Canvas, set: usize, id: &str, r: Rect) {
+    let (a, b, sym) = app_style(id); let (cx, cy, rad) = (r.cx(), r.cy(), r.w / 2.0 * 0.94); let white = rgb(0xffffff); let ink = if id == "trash" { rgb(0x4a5566) } else { white };
+    match set {
+        1 => {
+            let bg = if id == "terminal" { rgb(0x3c4659) } else { mix(a, b, 0.55) }; c.circle(cx, cy, rad, bg); let s = r.w * 0.6; let k = s / 24.0;
+            for (how, d) in solid(sym) { let p = Path::parse(d).transform(k, cx - s / 2.0, cy - s / 2.0); match how { 'f' => c.fill_path(&p, ink), 'h' => c.fill_path(&p, bg), 's' => c.stroke(&p, 2.4 * k, ink), _ => c.stroke(&p, 1.7 * k, bg) } }
+        }
+        2 => { let col = match id { "terminal" | "codex" => rgb(0x8f9cb3), "launcher" | "settings" | "trash" => rgb(0xa3adbd), _ => mix(a, b, 0.4) }; let col = if LIGHT.load(Relaxed) { mix(col, rgb(0x10141c), 0.38) } else { col }; icon_w(c, sym, cx, cy, r.w * 0.86, 1.45, col); }
+        3 => {
+            let q = r.inset(r.w * 0.05); let z = r.w * 0.25; let (u, v) = if LIGHT.load(Relaxed) { (0.86, 0.9) } else { (0.62, 0.42) }; c.rrect_grad(q, z, alpha(a, u), alpha(b, v)); let old = c.push_clip(rect(q.x, q.y, q.w, q.h * 0.5)); c.rrect_grad(q, z, alpha(white, 0.34), alpha(white, 0.04)); c.clip = old;
+            c.stroke_rrect(q, z, (r.w / 44.0).max(1.0), alpha(white, 0.42)); icon_w(c, sym, cx, cy + r.w * 0.025, r.w * 0.52, 2.1, 0x38000000); icon_w(c, sym, cx, cy, r.w * 0.52, 2.1, white);
+        }
+        4 => {
+            let d = (r.w * 0.96 * c.scale / 16.0).round().max(1.0); let (x0, y0, d) = ((cx * c.scale - 8.0 * d).round() / c.scale, (cy * c.scale - 8.0 * d).round() / c.scale, d / c.scale); let s = art(match id { "devshell" | "claude-code" | "codex" => "terminal", i => i }).as_bytes();
+            // neighbours of one color are drawn as one bar
+            let mut i = 0; while i < 256 { let mut n = 1; while (i + n) % 16 != 0 && s[i + n] == s[i] { n += 1; } if s[i] != b'.' { c.fill(rect(x0 + (i % 16) as f32 * d, y0 + (i / 16) as f32 * d, n as f32 * d, d), paint(s[i], id)); } i += n; }
+        }
+        _ => {
+            c.fill_path_grad(&Path::squircle(cx, cy, rad), a, b);
+            // a faint light edge along the top gives the tile its shape on dark wallpapers
+            let m = stroke_mask(&Path::squircle(cx, cy, rad - 0.5), 0.9, c.scale); let old = c.push_clip(rect(r.x, r.y, r.w, r.h * 0.45)); c.mask(&m, m.x, m.y, alpha(white, 0.30)); c.clip = old;
+            icon_w(c, sym, cx, cy, r.w * 0.54, 1.9, mix(ink, b, 0.04));
+        }
+    }
+}
+/// Solid versions of the apps' symbols. Each part is filled or drawn, in the color of the symbol (f, s) or of the tile (h, c).
+fn solid(sym: &str) -> &'static [(char, &'static str)] {
+    match sym {
+        "agent" => &[('s', "M12 8V5M2.2 12.5V15M21.8 12.5V15"), ('f', "O12 4.2 1.6R4.5 8 15 11.5 4"), ('h', "O9.2 13.6 1.7O14.8 13.6 1.7")],
+        "folder" => &[('f', "M3 7Q3 5 5 5H9L11.5 7.5H19Q21 7.5 21 9.5V17Q21 19 19 19H5Q3 19 3 17Z"), ('c', "M3 10.6H21")],
+        "terminal" => &[('f', "R2.5 4.5 19 15 3.5"), ('c', "M6.8 9L10 12L6.8 15M12.5 15.2H17")],
+        "edit" => &[('f', "M3.6 20.4L4.9 15.2L15.8 4.3Q16.6 3.5 17.4 4.3L19.7 6.6Q20.5 7.4 19.7 8.2L8.8 19.1Z"), ('c', "M13.2 6.9L17.1 10.8")],
+        "settings" => &[('s', "M3.5 7H20.5M3.5 17H20.5"), ('f', "O15.5 7 3.6O8.5 17 3.6"), ('h', "O15.5 7 1.4O8.5 17 1.4")],
+        "activity" => &[('f', "R2.5 4 19 16 4"), ('c', "M5.5 12H8.3L10.5 7.8L13.5 16.2L15.7 12H18.5")],
+        "calculator" => &[('f', "R4.5 2.5 15 19 3.5"), ('h', "R7.5 5.5 9 4 1.2O8.7 13.2 1.3O12 13.2 1.3O15.3 13.2 1.3O8.7 17.4 1.3O12 17.4 1.3O15.3 17.4 1.3")],
+        "image" => &[('f', "R2.5 4 19 16 3.5"), ('h', "O8 9.2 1.9M5 17.2L10.3 11.6L13.2 14.6L15.8 12L19.2 17.2Z")],
+        "sparkle" => &[('f', "M12 2.5C12.9 8.6 15.4 11.1 21.5 12C15.4 12.9 12.9 15.4 12 21.5C11.1 15.4 8.6 12.9 2.5 12C8.6 11.1 11.1 8.6 12 2.5Z")],
+        "drive" => &[('f', "R2.5 5 19 14 3.5"), ('c', "M2.5 13H21.5M6.5 16H6.6M11 16H17.5")],
+        "store" => &[('s', "M8.5 9V7.2C8.5 5.2 10 3.8 12 3.8C14 3.8 15.5 5.2 15.5 7.2V9"), ('f', "M4.6 8H19.4L20.6 20.6H3.4Z"), ('c', "M8.8 11.6C8.8 13.9 10.2 15 12 15C13.8 15 15.2 13.9 15.2 11.6")],
+        "grid" => &[('f', "R3.6 3.6 7.4 7.4 2R13 3.6 7.4 7.4 2R3.6 13 7.4 7.4 2R13 13 7.4 7.4 2")],
+        "trash" => &[('s', "M4.5 6H19.5M9.5 5.4V3.8H14.5V5.4"), ('f', "M5.8 8.4H18.2L17.2 19.4Q17 21.3 15.2 21.3H8.8Q7 21.3 6.8 19.4Z"), ('c', "M10 12V17.4M14 12V17.4")],
+        "cpu" => &[('s', "M9 3V6M15 3V6M9 18V21M15 18V21M3 9H6M3 15H6M18 9H21M18 15H21"), ('f', "R5.5 5.5 13 13 3"), ('h', "R9.4 9.4 5.2 5.2 1")],
+        _ => &[('f', "R2.5 4 19 16 3.5"), ('c', "M2.5 9.4H21.5")],
+    }
+}
+fn paint(k: u8, id: &str) -> Color {
+    rgb(match (k, id) { (b'g', "claude-code") => 0xf59a6c, (b'g', "codex") => 0x9fd0ff, (b'g', "devshell") => 0xffd45e, (b'k', _) => 0x1b1f2a, (b'w', _) => 0xffffff, (b'b', _) => 0x3b8cf0, (b'B', _) => 0x2464c4, (b'c', _) => 0x8fcbff, (b'y', _) => 0xffd45e, (b'o', _) => 0xf28a3c, (b'r', _) => 0xe8503c, (b'p', _) => 0xf06aa0, (b'P', _) => 0xc23f78, (b'g', _) => 0x62d98a, (b'G', _) => 0x2f9a5f, (b'v', _) => 0x9a62ee, (b'l', _) => 0xd5dbe4, (b'm', _) => 0x98a2b3, (b'd', _) => 0x3d4557, _ => 0x3fc4c4 })
+}
+/// The pixel set, drawn dot by dot: one letter for each color.
+fn art(id: &str) -> &'static str {
+    match id {
+        "files" => "................\
+            ................\
+            ..kkkkk.........\
+            .kccccck........\
+            .kcccccckkkkkkk.\
+            .kcccccccccccck.\
+            .kbbbbbbbbbbbbk.\
+            .kbbbbbbbbbbbbk.\
+            .kbbbbbbbbbbbbk.\
+            .kbbbbbbbbbbbbk.\
+            .kbbbbbbbbbbbbk.\
+            .kbbbbbbbbbbbbk.\
+            .kBBBBBBBBBBBBk.\
+            .kkkkkkkkkkkkkk.\
+            ................\
+            ................",
+        "agents" => ".......kk.......\
+            ......kyyk......\
+            .......kk.......\
+            ..kkkkkkkkkkkk..\
+            .kggggggggggggk.\
+            .kgkkkkkkkkkkgk.\
+            kkgkwwkkkkwwkgkk\
+            kGgkwwkkkkwwkgGk\
+            kGgkkkkkkkkkkgGk\
+            kkgkkwwwwwwkkgkk\
+            .kgkkkkkkkkkkgk.\
+            .kggggggggggggk.\
+            .kGGGGGGGGGGGGk.\
+            ..kkkkkkkkkkkk..\
+            ................\
+            ................",
+        "terminal" => "................\
+            .kkkkkkkkkkkkkk.\
+            kllllllllllllllk\
+            kkkkkkkkkkkkkkkk\
+            kddddddddddddddk\
+            kdgddddddddddddk\
+            kddgdddddddddddk\
+            kdddgddddddddddk\
+            kddgdddddddddddk\
+            kdgddwwwwddddddk\
+            kddddddddddddddk\
+            kddddddddddddddk\
+            kddddddddddddddk\
+            .kkkkkkkkkkkkkk.\
+            ................\
+            ................",
+        "editor" => "..kkkkkkkkkk....\
+            ..kwwwwwwwwk....\
+            ..kwmmmmmmwk.kk.\
+            ..kwwwwwwwwkkrrk\
+            ..kwmmmmmmkyykrk\
+            ..kwwwwwwkyyykk.\
+            ..kwmmmmkyyykk..\
+            ..kwwwwkyyyk....\
+            ..kwmmkyyykk....\
+            ..kwwkoyykwk....\
+            ..kwwkookwwk....\
+            ..kwwkkkwwwk....\
+            ..kwwwwwwwwk....\
+            ..kwmmmmmmwk....\
+            ..kwwwwwwwwk....\
+            ..kkkkkkkkkk....",
+        "settings" => ".......kk.......\
+            ..kk..kmmk..kk..\
+            .kmmkkkmmkkkmmk.\
+            .kmmmmmmmmmmmmk.\
+            ..kmmmmllmmmmk..\
+            ..kkmmkkkkmmkk..\
+            .kkmmkk..kkmmkk.\
+            kmmmmk....kmmmmk\
+            kmmmmk....kmmmmk\
+            .kkmmkk..kkmmkk.\
+            ..kkmmkkkkmmkk..\
+            ..kmmmmmmmmmmk..\
+            .kmmmmmmmmmmmmk.\
+            .kmmkkkmmkkkmmk.\
+            ..kk..kmmk..kk..\
+            .......kk.......",
+        "monitor" => "................\
+            .kkkkkkkkkkkkkk.\
+            kddddddddddddddk\
+            kddddddgdddddddk\
+            kddddddggddddddk\
+            kdddddgdgddddddk\
+            kdddddgdgdddgddk\
+            kggggggddgdgdggk\
+            kddddddddgdgdddk\
+            kddddddddggddddk\
+            kdddddddddgddddk\
+            kddddddddddddddk\
+            .kkkkkkkkkkkkkk.\
+            ......kmmk......\
+            ....kkkkkkkk....\
+            ................",
+        "calculator" => "..kkkkkkkkkkkk..\
+            ..kooooooooook..\
+            ..kokkkkkkkkok..\
+            ..kokggggggkok..\
+            ..kokkkkkkkkok..\
+            ..kooooooooook..\
+            ..kowwowwowwok..\
+            ..kowwowwowwok..\
+            ..kooooooooook..\
+            ..kowwowwoyyok..\
+            ..kowwowwoyyok..\
+            ..kooooooooook..\
+            ..kowwowwoyyok..\
+            ..kowwowwoyyok..\
+            ..kooooooooook..\
+            ..kkkkkkkkkkkk..",
+        "viewer" => "................\
+            kkkkkkkkkkkkkkkk\
+            kwwwwwwwwwwwwwwk\
+            kwccccccccccccwk\
+            kwccyyccccccccwk\
+            kwccyyccccccccwk\
+            kwccccccccvcccwk\
+            kwcccccccvvvccwk\
+            kwccccvcvvvvvcwk\
+            kwcccvvvvvvvvvwk\
+            kwccvvvvvvvvvvwk\
+            kwGGGGGGGGGGGGwk\
+            kwwwwwwwwwwwwwwk\
+            kkkkkkkkkkkkkkkk\
+            ................\
+            ................",
+        "welcome" => "................\
+            .......kk.......\
+            ......kyyk......\
+            ......kyyk......\
+            .....kyyyyk.....\
+            .kkkkkyyyykkkkk.\
+            kyyyyyyyyyyyyyyk\
+            .kyyyykyykyyyyk.\
+            ..kyyykyykyyyk..\
+            ...kyyyyyyyyk...\
+            ...kyyyyyyyyk...\
+            ..kyyyooooyyyk..\
+            ..kyyookkooyyk..\
+            ..kookk..kkook..\
+            ...kk......kk...\
+            ................",
+        "installer" => "......kkkk......\
+            ......kttk......\
+            ......kttk......\
+            ...kkkkttkkkk...\
+            ....kttttttk....\
+            .....kttttk.....\
+            ......kttk......\
+            .kkkkkkkkkkkkkk.\
+            kllllllllllllllk\
+            kllllllllllllllk\
+            kmmmmmmmmmmmmmmk\
+            kmmmmmmmmmmggmmk\
+            kmmmmmmmmmmmmmmk\
+            .kkkkkkkkkkkkkk.\
+            ................\
+            ................",
+        "store" => "................\
+            .....kkkkkk.....\
+            ....kk....kk....\
+            ....k......k....\
+            .kkkkkkkkkkkkkk.\
+            .kppppppppppppk.\
+            .kppkppppppkppk.\
+            .kppkppppppkppk.\
+            .kpppkppppkpppk.\
+            .kppppkkkkppppk.\
+            .kppppppppppppk.\
+            .kppppppppppppk.\
+            .kPPPPPPPPPPPPk.\
+            .kPPPPPPPPPPPPk.\
+            .kkkkkkkkkkkkkk.\
+            ................",
+        "launcher" => "................\
+            .kkkkkk..kkkkkk.\
+            .kbbbbk..kooook.\
+            .kbbbbk..kooook.\
+            .kbbbbk..kooook.\
+            .kbbbbk..kooook.\
+            .kkkkkk..kkkkkk.\
+            ................\
+            ................\
+            .kkkkkk..kkkkkk.\
+            .kggggk..kvvvvk.\
+            .kggggk..kvvvvk.\
+            .kggggk..kvvvvk.\
+            .kggggk..kvvvvk.\
+            .kkkkkk..kkkkkk.\
+            ................",
+        "trash" => "................\
+            ......kkkk......\
+            ..kkkkkkkkkkkk..\
+            .kllllllllllllk.\
+            .kkkkkkkkkkkkkk.\
+            ..kwwwwwwwwwwk..\
+            ..kwwkwwwwkwwk..\
+            ..kwwkwwwwkwwk..\
+            ..kwwkwwwwkwwk..\
+            ..kwwkwwwwkwwk..\
+            ..kwwkwwwwkwwk..\
+            ..kwwkwwwwkwwk..\
+            ..kwwwwwwwwwwk..\
+            ...kllllllllk...\
+            ...kkkkkkkkkk...\
+            ................",
+        _ => "................\
+            .kkkkkkkkkkkkkk.\
+            kbbbbbbbbbbbbbbk\
+            kbrbybgbbbbbbbbk\
+            kkkkkkkkkkkkkkkk\
+            kwwwwwwwwwwwwwwk\
+            kwwwwwwwwwwwwwwk\
+            kwwwwwwwwwwwwwwk\
+            kwwwwwwwwwwwwwwk\
+            kwwwwwwwwwwwwwwk\
+            kwwwwwwwwwwwwwwk\
+            kwwwwwwwwwwwwwwk\
+            kwwwwwwwwwwwwwwk\
+            .kkkkkkkkkkkkkk.\
+            ................\
+            ................",
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_set_draws_every_app() {
+        let ids = ["agents", "files", "terminal", "editor", "settings", "monitor", "calculator", "viewer", "welcome", "installer", "store", "launcher", "trash", "devshell", "claude-code", "codex", "other"];
+        for i in ids { assert_eq!(art(i).len(), 256, "{i}"); }
+        for set in 0..SETS.len() { let mut seen = std::collections::HashSet::new(); for i in ids { for s in [1.0, 2.0] { let mut c = Canvas::new(48 * s as i32, 48 * s as i32, s); app_icon_in(&mut c, set, i, rect(0.0, 0.0, 48.0, 48.0)); assert!(c.px.iter().filter(|p| **p != 0).count() > 100, "{set} {i}"); if s == 1.0 { seen.insert(c.px); } } } assert_eq!(seen.len(), ids.len(), "{set}: two apps look the same"); }
+    }
 }

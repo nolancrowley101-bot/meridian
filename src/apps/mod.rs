@@ -3,6 +3,7 @@ pub mod editor;
 pub mod files;
 pub mod small;
 pub mod settings;
+pub mod phone;
 pub mod settings_agents;
 pub mod system;
 pub mod terminal;
@@ -21,7 +22,7 @@ pub fn start(name: &str, arg: Option<&str>) {
         "store" => run(&mut system::Store::new(), name, 860, 580),
         "calculator" => run(&mut small::Calculator::default(), name, 320, 470),
         "viewer" => run(&mut small::Viewer::new(a), name, 860, 600),
-        "welcome" => run(&mut small::Welcome::default(), name, 700, 500),
+        "welcome" => run(&mut small::Welcome::default(), name, 720, 600),
         _ => { eprintln!("no such app: {name}"); std::process::exit(2) }
     }
 }
