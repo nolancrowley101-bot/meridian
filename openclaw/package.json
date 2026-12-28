@@ -1,0 +1,1 @@
+{ "name": "meridian-openclaw", "version": "1.0.0", "private": true, "dependencies": { "@openclaw/codex": "2026.12.22", "openclaw": "2026.12.22" } }

@@ -1,0 +1,32 @@
+[package]
+name = "meridian"
+version = "0.1.0"
+edition = "2021"
+description = "Meridian OS userspace: init, window server, desktop shell, UI toolkit and apps"
+
+[dependencies]
+libc = "0.2"
+# Encryption for agent connections. The one thing not written here on purpose: home-made cryptography is not safe.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "prefer-post-quantum"] }
+
+[profile.release]
+opt-level = 3
+debug = false
+strip = true
+lto = "thin"
+codegen-units = 4
+
+[[bin]]
+name = "meridian"
+path = "src/main.rs"
+
+[[bin]]
+name = "sudo"
+path = "src/bin/sudo.rs"
+
+# quick rebuilds while working on the system
+[profile.dev]
+opt-level = 1
+debug = false
+incremental = true
+codegen-units = 64

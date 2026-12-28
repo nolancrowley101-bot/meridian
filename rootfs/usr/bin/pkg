@@ -1,0 +1,39 @@
+#!/bin/sh
+# Installs Alpine Linux packages into /linux, on top of the developer tools that Meridian comes with. The system image itself
+# is never modified.
+set -e
+R=/linux V=v3.25 M=https://dl-cdn.alpinelinux.org/alpine
+usage() { echo "usage: pkg add <name>... | del <name>... | search <text> | list | update"; exit 2; }
+[ $# -ge 1 ] || usage
+if [ "$(id -u)" != 0 ]; then exec sudo /usr/bin/pkg "$@"; fi
+for f in /etc/meridian/proxy /data/etc/proxy; do [ -r $f ] && . $f; done   # optional: export https_proxy=... SSL_CERT_FILE=...
+apk() { /usr/libexec/apk --root $R --arch x86_64 --keys-dir /usr/share/pkg/keys --repository $M/$V/main --repository $M/$V/community --cache-dir $R/var/cache/apk --no-progress "$@"; }
+setup() {
+    [ -x $R/bin/busybox ] && return
+    echo "Fetching the base system (first use only)"
+    mkdir -p $R/var/cache/apk $R/etc/apk
+    apk add --initdb alpine-baselayout alpine-keys busybox musl-utils ca-certificates-bundle
+    printf '%s\n' "$M/$V/main" "$M/$V/community" > $R/etc/apk/repositories
+    mkdir -p $R/proc $R/sys $R/dev $R/run $R/tmp $R/home; : > $R/etc/resolv.conf
+    tr -d - < /proc/sys/kernel/random/uuid > $R/etc/machine-id
+    grep -q '^user:' $R/etc/passwd || { echo 'user:x:1000:1000:User:/home/user:/bin/sh' >> $R/etc/passwd; echo 'user:x:1000:' >> $R/etc/group; }
+}
+# every program that Meridian does not already have becomes available by name in Terminal
+links() {
+    rm -rf $R/.commands; mkdir -p $R/.commands
+    for f in $R/usr/local/bin/* $R/usr/bin/* $R/bin/*; do
+        n=${f##*/}; [ "$n" = "*" ] && continue
+        [ -e /bin/$n ] || [ -e /usr/bin/$n ] || [ -e /sbin/$n ] || ln -sf /usr/bin/meridian $R/.commands/$n
+    done
+    # and by its full path, which is how scripts name the program that runs them
+    for f in $R/.commands/*; do n=${f##*/}; for d in /usr/bin /bin; do [ -e $d/$n ] || ln -sf $f $d/$n; done; done
+}
+c=$1; shift
+case $c in
+    add) [ $# -ge 1 ] || usage; setup; apk add "$@"; links ;;
+    del|remove) [ $# -ge 1 ] || usage; apk del "$@"; links ;;
+    update) setup; apk upgrade --available; links ;;
+    search) setup; apk search -v "$@" ;;
+    list) [ -r $R/etc/apk/world ] && cat $R/etc/apk/world || echo "Nothing installed yet." ;;
+    *) usage ;;
+esac

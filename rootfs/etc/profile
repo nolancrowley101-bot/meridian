@@ -1,0 +1,7 @@
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/linux/.commands PAGER=less EDITOR=vi LANG=C.UTF-8
+[ -r "$HOME/.config/meridian.conf" ] && TZ=$(sed -n 's/^timezone = //p' "$HOME/.config/meridian.conf") && [ -n "$TZ" ] && export TZ || unset TZ
+if [ "$(id -u)" = 0 ]; then PS1='\[\e[1;31m\]\h\[\e[0m\] \w # '; else PS1='\[\e[1;34m\]\w\[\e[0m\] \$ '; fi
+export PS1
+[ "$(id -u)" = 0 ] || export PATH="$HOME/.local/bin:$PATH" # what pip, npm and uv install
+alias ls='ls --color=auto' ll='ls -lah' grep='grep --color=auto'
+[ -r "$HOME/.profile" ] && . "$HOME/.profile"

@@ -1,0 +1,141 @@
+<#
+.SYNOPSIS
+  Creates a Hyper-V virtual machine for Meridian, starts it, and saves a boot log and a screenshot next to this script.
+.DESCRIPTION
+  Run in PowerShell as administrator, with meridian.iso in the same folder (or its parts, meridian.iso.001 and so on):
+      powershell -ExecutionPolicy Bypass -File .\Start-Meridian.ps1
+  It only ever creates or starts the machine with the given name. It never deletes or changes another machine or disk.
+.EXAMPLE
+  .\Start-Meridian.ps1 -Generation 1 -Width 1280 -Height 800
+#>
+[CmdletBinding()]
+param(
+    [string]$Name = 'Meridian',
+    [string]$Iso,
+    [ValidateSet(1, 2)][int]$Generation = 2,
+    [ValidateRange(0, 64)][int]$MemoryGB = 0, # 0: half of this computer's memory, from 4 up to 8
+    [ValidateRange(1, 32)][int]$Processors = [Math]::Min(4, [Environment]::ProcessorCount),
+    [ValidateRange(8, 2000)][int]$DiskGB = 40, # the file starts small and grows as it fills up
+    [int]$Width = 1600,
+    [int]$Height = 900,
+    [ValidateRange(10, 600)][int]$WatchSeconds = 45,
+    [switch]$NoWindow
+)
+$ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 does not know $PSScriptRoot yet while it fills in the parameters above
+$here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $Iso) { $Iso = Join-Path $here 'meridian.iso' }
+
+if (-not (Get-Command New-VM -ErrorAction SilentlyContinue)) {
+    throw 'The Hyper-V PowerShell tools are not installed. Turn on "Hyper-V" in "Turn Windows features on or off", then restart.'
+}
+$me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this from PowerShell opened with "Run as administrator".'
+}
+
+$pipe = "meridian-$($Name -replace '[^A-Za-z0-9]', '')"
+$vm = Get-VM -Name $Name -ErrorAction SilentlyContinue
+if ($vm) {
+    Write-Host "Using the existing machine '$Name' with the disc it already has. To try a newer meridian.iso next to it, add another name, for example: -Name Meridian3"
+} else {
+    if (-not (Test-Path -LiteralPath $Iso)) {
+        # the disc image is large, so it may come in parts that belong together
+        $parts = @(Get-ChildItem -LiteralPath $here -File | Where-Object { $_.Name -match '^meridian\.iso\.\d{3}$' } | Sort-Object Name)
+        $sums = Join-Path $here 'meridian.iso.sha256'
+        if (-not $parts -or -not (Test-Path -LiteralPath $sums)) { throw "Could not find $Iso. Put meridian.iso, or all of its parts and meridian.iso.sha256, next to this script, or pass -Iso." }
+        $sum, $count = (Get-Content -LiteralPath $sums -TotalCount 1).Trim() -split '\s+'
+        if ($parts.Count -ne [int]$count) { throw "Found $($parts.Count) of the $count parts of meridian.iso in $here. Put all of them there and run this again." }
+        Write-Host "Joining the $count parts of meridian.iso. This happens once."
+        $Iso = Join-Path $here 'meridian.iso'; $new = "$Iso.new"
+        $out = [IO.File]::Create($new)
+        try { foreach ($p in $parts) { $in = [IO.File]::OpenRead($p.FullName); try { $in.CopyTo($out, 4MB) } finally { $in.Dispose() } } } finally { $out.Dispose() }
+        if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $sum) { Remove-Item -LiteralPath $new; throw 'The parts of meridian.iso are damaged or do not belong together. Download them again.' }
+        Move-Item -LiteralPath $new -Destination $Iso
+    }
+    $Iso = (Resolve-Path -LiteralPath $Iso).Path
+    $folder = Join-Path (Get-VMHost).VirtualHardDiskPath $Name
+    $disk = Join-Path $folder "$Name.vhdx"
+    if (Test-Path -LiteralPath $disk) { throw "A disk already exists at $disk. Choose another -Name, or move that file away first." }
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    if ($MemoryGB -eq 0) { $MemoryGB = [int][Math]::Max(4, [Math]::Min(8, [Math]::Floor((Get-VMHost).MemoryCapacity / 2GB))) }
+
+    Write-Host "Creating '$Name' (generation $Generation, $MemoryGB GB memory, $Processors processors, $DiskGB GB disk)."
+    $vm = New-VM -Name $Name -Generation $Generation -MemoryStartupBytes ($MemoryGB * 1GB) -NewVHDPath $disk -NewVHDSizeBytes ($DiskGB * 1GB)
+    try {
+        Set-VM -Name $Name -ProcessorCount $Processors -StaticMemory
+        try { Set-VM -Name $Name -AutomaticCheckpointsEnabled $false } catch { Write-Verbose 'This version of Windows has no automatic checkpoints.' }
+        $switch = Get-VMSwitch -ErrorAction SilentlyContinue | Sort-Object { $_.Name -ne 'Default Switch' } | Select-Object -First 1
+        if ($switch) { Connect-VMNetworkAdapter -VMName $Name -SwitchName $switch.Name }
+        else { Write-Warning 'No virtual switch was found, so the machine will have no network.' }
+
+        if ($Generation -eq 2) {
+            $dvd = Add-VMDvdDrive -VMName $Name -Path $Iso -Passthru
+            # Secure Boot only accepts software signed by Microsoft; a home-built system is not
+            Set-VMFirmware -VMName $Name -EnableSecureBoot Off -FirstBootDevice $dvd
+        } else {
+            Set-VMDvdDrive -VMName $Name -Path $Iso
+            Set-VMBios -VMName $Name -StartupOrder @('CD', 'IDE', 'LegacyNetworkAdapter', 'Floppy')
+        }
+        try { Set-VMVideo -VMName $Name -ResolutionType Single -HorizontalResolution $Width -VerticalResolution $Height }
+        catch { Write-Warning "Could not set ${Width}x${Height}: $($_.Exception.Message). You can choose a size later in Settings, Display." }
+        Set-VMComPort -VMName $Name -Number 1 -Path "\\.\pipe\$pipe"
+    } catch { throw "'$Name' was created but not fully set up: $($_.Exception.Message) Delete it in Hyper-V Manager, or run this again with another -Name." }
+}
+
+$wasRunning = $vm.State -eq 'Running'
+if (-not $wasRunning) { Start-VM -Name $Name }
+if (-not $NoWindow) { Start-Process vmconnect.exe -ArgumentList 'localhost', "`"$Name`"" }
+
+# ---- watch it start: collect what the system writes to its serial port ----
+$log = Join-Path $here "$Name-boot.log"
+$text = New-Object System.Text.StringBuilder
+$client = New-Object System.IO.Pipes.NamedPipeClientStream '.', $pipe, ([System.IO.Pipes.PipeDirection]::InOut), ([System.IO.Pipes.PipeOptions]::Asynchronous)
+$end = (Get-Date).AddSeconds($WatchSeconds)
+Write-Host "Watching it start for up to $WatchSeconds seconds."
+try {
+    $client.Connect(10000)
+    $buffer = New-Object byte[] 4096
+    $read = $client.ReadAsync($buffer, 0, $buffer.Length)
+    while ((Get-Date) -lt $end) {
+        if ($read.Wait(500)) {
+            if ($read.Result -eq 0) { break }
+            [void]$text.Append([System.Text.Encoding]::UTF8.GetString($buffer, 0, $read.Result))
+            $read = $client.ReadAsync($buffer, 0, $buffer.Length)
+        }
+        if ($text.ToString().Contains('desktop ready')) { Start-Sleep -Seconds 4; break }
+    }
+} catch { [void]$text.AppendLine("(serial port not available: $($_.Exception.Message))") } finally { $client.Dispose() }
+
+$state = Get-VM -Name $Name
+$network = (Get-VMNetworkAdapter -VMName $Name | ForEach-Object { "$($_.SwitchName): $($_.Status)" }) -join '; '
+@("Windows: $([Environment]::OSVersion.Version)", "Machine: generation $($state.Generation), $($state.State), up $($state.Uptime), heartbeat $($state.Heartbeat)", "Network: $network", '', $text.ToString()) |
+    Set-Content -LiteralPath $log -Encoding UTF8
+
+# ---- picture of its screen, taken by Hyper-V itself ----
+$png = Join-Path $here "$Name-screen.png"
+try {
+    $ns = 'root\virtualization\v2'
+    $system = Get-WmiObject -Namespace $ns -Class Msvm_ComputerSystem -Filter "Name='$($state.Id)'"
+    $settings = $system.GetRelated('Msvm_VirtualSystemSettingData') | Where-Object { $_.VirtualSystemType -eq 'Microsoft:Hyper-V:System:Realized' } | Select-Object -First 1
+    $service = Get-WmiObject -Namespace $ns -Class Msvm_VirtualSystemManagementService
+    $shot = $service.GetVirtualSystemThumbnailImage($settings.__PATH, $Width, $Height)
+    if ($shot.ReturnValue -ne 0 -or -not $shot.ImageData) { throw "Hyper-V returned code $($shot.ReturnValue)" }
+    Add-Type -AssemblyName System.Drawing
+    $bitmap = New-Object System.Drawing.Bitmap $Width, $Height, ([System.Drawing.Imaging.PixelFormat]::Format16bppRgb565)
+    $area = New-Object System.Drawing.Rectangle 0, 0, $Width, $Height
+    $bits = $bitmap.LockBits($area, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $bitmap.PixelFormat)
+    for ($y = 0; $y -lt $Height; $y++) {
+        [System.Runtime.InteropServices.Marshal]::Copy([byte[]]$shot.ImageData, $y * $Width * 2, [IntPtr]($bits.Scan0.ToInt64() + $y * $bits.Stride), $Width * 2)
+    }
+    $bitmap.UnlockBits($bits)
+    $bitmap.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bitmap.Dispose()
+} catch { Write-Warning "No screenshot: $($_.Exception.Message)" }
+
+Write-Host ''
+if ($text.ToString().Contains('desktop ready')) { Write-Host 'Meridian started and its desktop is running.' -ForegroundColor Green }
+elseif ($wasRunning) { Write-Host 'The machine was already running, so there was no start to watch. Shut it down and run this again for a full log.' }
+else { Write-Host 'Meridian did not report a working desktop. The two files below show how far it got.' -ForegroundColor Yellow }
+Write-Host "  $log"
+if (Test-Path -LiteralPath $png) { Write-Host "  $png" }

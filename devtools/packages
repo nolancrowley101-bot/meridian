@@ -1,0 +1,10 @@
+# Alpine Linux packages in the developer image, one group per line
+alpine-baselayout alpine-keys busybox musl-utils musl-locales ca-certificates tzdata gcompat
+bash bash-completion coreutils findutils grep sed gawk diffutils patch less file tar xz zip unzip procps-ng util-linux-misc
+curl wget openssh-client rsync gnupg git git-lfs github-cli
+nano vim tmux htop tree jq ripgrep fd sqlite shellcheck strace make man-pages mandoc
+build-base gdb cmake ninja pkgconf linux-headers
+python3 python3-dev py3-pip py3-setuptools uv
+nodejs npm
+openjdk25-jdk maven
+firefox-esr xdg-utils dbus font-dejavu font-noto-emoji adwaita-icon-theme
