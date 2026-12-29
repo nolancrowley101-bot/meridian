@@ -39,7 +39,9 @@ function unseal(key, aad, b) { if (b.length < 28) return null; const n = b.slice
 // ---- talking to the computer ----
 const LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; let me = null, epoch = new Uint8Array(8), about = {}, offline = false;
 class Gone extends Error {}
-const keep = m => { me = m; try { m ? localStorage.setItem("meridian", JSON.stringify(m)) : localStorage.removeItem("meridian"); } catch {} };
+const keep = m => { me = m; try { m ? localStorage.setItem("meridian", JSON.stringify(m)) : localStorage.removeItem("meridian"); } catch {} share(); };
+/** The service worker needs the key, too, to open this computer at a new address. */
+const share = async () => { try { const c = await caches.open("me"); me ? await c.put("/me", new Response(JSON.stringify(me))) : await c.delete("/me"); } catch {} };
 async function post(path, make, signal) {
   for (let i = 0; i < 3; i++) {
     const body = make(), r = await fetch(path, { method: "POST", body, signal, cache: "no-store", credentials: "omit" });
@@ -54,6 +56,7 @@ async function call(q, signal) {
   const t = unseal(key, join(utf.encode("<"), body.subarray(16, 28)), b); if (!t) throw new Error("The answer did not come from your computer."); const j = JSON.parse(text.decode(t)); if (j.error) throw new Error(j.error); return j;
 }
 async function pair(code) {
+  const old = code.trim().match(/^k=([A-Za-z0-9+/=]{40,})$/); if (old) { const j = JSON.parse(atob(old[1])); if (/^[0-9a-f]{16}$/.test(j.id) && un64(j.key).length === 32) { keep({ id: j.id, key: j.key, host: String(j.host || "") }); try { await call({ op: "hello" }); } catch (e) { keep(null); throw e; } return; } }
   const c = code.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-Z]/g, ""); if (c.length !== 16 || [...c].some(x => !LETTERS.includes(x))) throw new Error("The code has 16 letters and numbers.");
   const k = new Uint8Array(32); for (let h = 0; h < 2; h++) { let v = 0n; for (const x of c.slice(h * 8, h * 8 + 8)) v = v << 5n | BigInt(LETTERS.indexOf(x)); for (let i = 4; i >= 0; i--) { k[h * 5 + i] = Number(v & 255n); v >>= 8n; } } k.set(utf.encode("meridian phone pairing"), 10);
   const u = navigator.userAgent, name = /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) ? "iPad" : /Android/.test(u) ? ((u.match(/Android[^;)]*; ([^;)]+)/) || [])[1] || "Android phone").replace(/^K$/, "Android phone") : "Web browser";
@@ -61,7 +64,7 @@ async function pair(code) {
 }
 
 // ---- small helpers ----
-const ICONS = { back: "M14.5 5L8 12L14.5 19", plus: "M12 5V19M5 12H19", send: "M12 19V5M6 11L12 5L18 11", stop: "M8 8H16V16H8Z", menu: "M5 7H19M5 12H19M5 17H19", photo: "M4 7.5H8L9.5 5H14.5L16 7.5H20V18.5H4ZM12 16A3.2 3.2 0 1 0 12 9.6A3.2 3.2 0 1 0 12 16", x: "M7 7L17 17M17 7L7 17", done: "M5 12.5L10 17.5L19 7.5", failed: "M7 7L17 17M17 7L7 17", denied: "M7 7L17 17M17 7L7 17", stopped: "M8 8H16V16H8Z", down: "M6 9.5L12 15.5L18 9.5" };
+const ICONS = { back: "M14.5 5L8 12L14.5 19", plus: "M12 5V19M5 12H19", send: "M12 19V5M6 11L12 5L18 11", stop: "M8 8H16V16H8Z", menu: "M5 7H19M5 12H19M5 17H19", photo: "M4 7.5H8L9.5 5H14.5L16 7.5H20V18.5H4ZM12 16A3.2 3.2 0 1 0 12 9.6A3.2 3.2 0 1 0 12 16", x: "M7 7L17 17M17 7L7 17", done: "M5 12.5L10 17.5L19 7.5", failed: "M7 7L17 17M17 7L7 17", denied: "M7 7L17 17M17 7L7 17", stopped: "M8 8H16V16H8Z", down: "M6 9.5L12 15.5L18 9.5", files: "M4 6H10L12 8.5H20V18.5H4Z", file: "M7 4H14L18 8V20H7ZM14 4V8H18", mic: "M12 4A2.5 2.5 0 0 1 14.5 6.5V11A2.5 2.5 0 0 1 9.5 11V6.5A2.5 2.5 0 0 1 12 4ZM6.5 11A5.5 5.5 0 0 0 17.5 11M12 16.5V20" };
 function el(tag, props, ...kids) { const n = document.createElement(tag); for (const [k, v] of Object.entries(props || {})) { if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else if (k === "class") n.className = v; else if (k in n && k !== "list") n[k] = v; else n.setAttribute(k, v); } n.append(...kids.flat().filter(k => k != null && k !== false)); return n; }
 function icon(n) { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS("http://www.w3.org/2000/svg", "path"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); p.setAttribute("d", ICONS[n]); s.append(p); return s; }
 const btn = (label, f, c = "") => el("button", { type: "button", class: "btn " + c, onclick: f }, label), ib = (n, label, f) => el("button", { type: "button", class: "ib", "aria-label": label, title: label, onclick: f }, icon(n));
@@ -102,7 +105,7 @@ function page(...n) { stop.abort(); stop = new AbortController(); offline = fals
 function lost() { keep(null); start("This phone is no longer connected. Scan a new code to connect it again."); }
 
 function start(why) {
-  const f = el("input", { type: "text", placeholder: "XXXX-XXXX-XXXX-XXXX", autocomplete: "off", autocapitalize: "characters", spellcheck: false, "aria-label": "Code from your computer", maxLength: 24 }), err = el("p", { class: "err", role: "alert" }, why || ""), b = btn("Connect", go, "go");
+  const f = el("input", { type: "text", placeholder: "XXXX-XXXX-XXXX-XXXX", autocomplete: "off", autocapitalize: "characters", spellcheck: false, "aria-label": "Code from your computer", maxLength: 400 }), err = el("p", { class: "err", role: "alert" }, why || ""), b = btn("Connect", go, "go");
   async function go() { b.disabled = true; err.textContent = ""; try { await pair(f.value); location.hash = "#/"; route(); } catch (e) { err.textContent = e instanceof TypeError ? "Your computer cannot be reached." : e.message; b.disabled = false; } }
   f.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
   page(el("div", { class: "pair" }, el("img", { src: "/icon.png", alt: "" }), el("h2", {}, "Connect this phone"), el("p", {}, "On your computer, open Settings, then Phone, and scan the code there with your camera. Or type the code here."), f, b, err));
@@ -111,7 +114,7 @@ function start(why) {
 function list() {
   const main = el("div", { class: "main" }), h = el("h1", {}, "Agents", el("small", {}, me.host || "Your computer")), all = btn("Stop All Agents", () => act({ op: "stop_all" }, all), "bad"), w = writer("What should your agent do?", async (t, pics, b) => { const j = await act({ op: "new", text: t, pictures: pics, files: files.checked ? "home" : "none" }, b); if (j) location.hash = "#/t/" + j.id; return !!j; });
   const files = el("input", { type: "checkbox", checked: about.files !== "none" }); w.node.prepend(el("label", { class: "check" }, files, "May use my files (changes wait for my OK)"));
-  page(el("div", { class: "top" }, h, ib("menu", "This phone", () => location.hash = "#/me")), main, w.node);
+  page(el("div", { class: "top" }, h, ib("files", "Files and clipboard", () => location.hash = "#/files"), ib("menu", "This phone", () => location.hash = "#/me")), main, w.node);
   follow("", j => {
     const v = j.tasks.sort((a, b) => b.updated - a.updated), is = s => v.filter(t => t.status === s), rest = v.filter(t => t.status !== "asking" && t.status !== "working"); const y = main.scrollTop; main.replaceChildren();
     const row = t => el("button", { type: "button", class: "task" + (t.status === "asking" ? " asks" : ""), onclick: () => location.hash = "#/t/" + t.id }, el("i", { class: "dot " + (t.status === "done" && !t.seen ? "new" : t.status) }), el("div", {}, el("b", {}, t.title || "Task"), el("span", {}, t.status === "asking" ? t.note || "Needs you" : t.status === "working" ? t.note || "Working" : [t.note, t.changes ? `${t.changes} change${t.changes === 1 ? "" : "s"} to review` : "", when(t.updated)].filter(Boolean).join(" · "))));
@@ -127,7 +130,54 @@ function writer(hint, f) {
   const draw = () => { shots.replaceChildren(...pics.map((p, i) => el("button", { type: "button", "aria-label": "Remove picture", onclick: () => { pics.splice(i, 1); draw(); } }, el("img", { src: p.url, alt: "" }), el("i", {}, icon("x"))))); shots.hidden = !pics.length; size(); };
   const send = el("button", { type: "button", class: "send", "aria-label": "Send", onclick: async () => { const v = t.value.trim() || "Look at this picture and help me with it."; if (await f(v, pics.map(p => p.data), send)) { t.value = ""; pics = []; draw(); } size(); } }, icon("send"));
   pick.addEventListener("change", async () => { const x = pick.files[0]; pick.value = ""; if (!x || pics.length >= 4) return; try { const m = await createImageBitmap(x), k = Math.min(1, 1568 / Math.max(m.width, m.height)), c = el("canvas", { width: Math.round(m.width * k), height: Math.round(m.height * k) }); c.getContext("2d").drawImage(m, 0, 0, c.width, c.height); const url = c.toDataURL("image/jpeg", .85); pics.push({ url, data: url.split(",")[1] }); draw(); } catch { toast("That picture could not be read."); } });
-  t.addEventListener("input", size); const extra = el("span", { hidden: true }); draw(); return { node: el("div", { class: "write" }, shots, el("div", { class: "line" }, ib("photo", "Add a photo", () => pick.click()), pick, t, extra, send)), extra, text: t };
+  t.addEventListener("input", size); const extra = el("span", { hidden: true }); draw(); return { node: el("div", { class: "write" }, shots, el("div", { class: "line" }, ib("photo", "Add a photo", () => pick.click()), pick, t, mic(t, size), extra, send)), extra, text: t };
+}
+
+/** Speak instead of typing. The sound goes to the computer, sealed like everything else, and comes back as text. Browsers
+    allow the microphone only on addresses with a certificate; elsewhere the phone's keyboard has a microphone, too. */
+function mic(t, done) {
+  if (!isSecureContext || !navigator.mediaDevices || !window.MediaRecorder || !about.voice) return null; let rec = null, limit;
+  const b = ib("mic", "Speak", async () => {
+    if (rec) return rec.stop(); let s; try { s = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, noiseSuppression: true, echoCancellation: true } }); } catch { return toast("This page may not use the microphone. Allow it in your browser's settings."); }
+    const parts = []; rec = new MediaRecorder(s); rec.addEventListener("dataavailable", e => parts.push(e.data)); b.classList.add("rec"); b.setAttribute("aria-label", "Stop and turn into text"); limit = setTimeout(() => rec && rec.stop(), 180000);
+    rec.addEventListener("stop", async () => {
+      clearTimeout(limit); s.getTracks().forEach(x => x.stop()); const type = rec.mimeType; rec = null; b.classList.remove("rec"); b.setAttribute("aria-label", "Speak"); b.disabled = true; const hint = t.placeholder; t.placeholder = "Turning it into words…";
+      try {
+        const c = new AudioContext(), a = await c.decodeAudioData(await new Blob(parts, { type }).arrayBuffer()); c.close(); const o = new OfflineAudioContext(1, Math.max(1, Math.ceil(a.duration * 16000)), 16000), n = o.createBufferSource(); n.buffer = a; n.connect(o.destination); n.start(); const f = (await o.startRendering()).getChannelData(0), p = new Int16Array(f.length); for (let i = 0; i < f.length; i++) p[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
+        const j = await act({ op: "hear", data: to64(new Uint8Array(p.buffer)) }); if (j) { t.value = (t.value.trim() + " " + j.text).trim(); }
+      } catch { toast("The recording could not be read."); } t.placeholder = hint; b.disabled = false; done();
+    }); rec.start();
+  }); return b;
+}
+
+const bytes = n => n < 1000 ? n + " bytes" : n < 1e6 ? Math.round(n / 1e3) + " KB" : n < 1e9 ? (n / 1e6).toFixed(1) + " MB" : (n / 1e9).toFixed(2) + " GB";
+/** Files both ways, and the clipboard. */
+function files(at) {
+  const dir = decodeURIComponent(at || ""), main = el("div", { class: "main" }), pick = el("input", { type: "file", multiple: true, hidden: true }), sent = el("div"), mineOwn = el("div"), clip = el("textarea", { rows: 2, placeholder: "Text", "aria-label": "Text for the clipboard" }), c = stop;
+  const load = async (f, b) => { // piece by piece, so that a big file does not have to fit in one answer
+    const l = b.querySelector("em"), had = l.textContent; b.disabled = true; try { const parts = []; let n = 0, size = 1; while (n < size) { const j = await call({ op: "get", ...f, at: n }); size = j.size; const d = un64(j.data); if (!d.length) break; parts.push(d); n += d.length; l.textContent = Math.floor(n * 100 / size) + " %"; } const u = URL.createObjectURL(new Blob(parts)), a = el("a", { href: u, download: f.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); } catch (e) { if (e instanceof Gone) return lost(); toast(e.message); } l.textContent = had; b.disabled = false;
+  };
+  const row = (n, note, f, i = "file") => el("button", { type: "button", class: "task item", onclick: e => f(e.currentTarget) }, icon(i), el("div", {}, el("b", {}, n), el("em", {}, note)));
+  pick.addEventListener("change", async () => {
+    const l = [...pick.files]; pick.value = ""; up.disabled = true; let good = 0;
+    for (const f of l) { const id = [...rnd(6)].map(x => x.toString(16).padStart(2, "0")).join(""); let n = 0; try { do { const d = new Uint8Array(await f.slice(n, n + 3145728).arrayBuffer()), end = n + d.length >= f.size; await call({ op: "put", id, name: f.name, at: n, data: to64(d), end }); n += d.length; up.textContent = `${f.name}: ${f.size ? Math.floor(n * 100 / f.size) : 100} %`; } while (n < f.size); good++; } catch (e) { if (e instanceof Gone) return lost(); toast(e instanceof TypeError ? "The connection was lost. Send the file again." : e.message); } }
+    up.textContent = "Send Files to the Computer"; up.disabled = false; if (good) toast(good === 1 ? "It is in the Downloads folder." : `${good} files are in the Downloads folder.`);
+  });
+  const up = btn("Send Files to the Computer", () => pick.click(), "go"); page(el("div", { class: "top" }, ib("back", "Back", () => location.hash = dir ? "#/files/" + encodeURIComponent(dir.split("/").slice(0, -1).join("/")) : "#/"), el("h1", {}, dir ? dir.split("/").pop() : "Files", el("small", {}, me.host || "Your computer"))), main);
+  if (!dir) {
+    main.append(el("div", { class: "sheet" }, up, pick), sent);
+    if (about.clip) main.append(el("div", { class: "sheet" }, el("h2", {}, "Clipboard"), clip, el("div", { class: "row" }, btn("Get from Computer", async e => { const j = await act({ op: "clip_get" }, e.target); if (!j) return; clip.value = j.text; try { await navigator.clipboard.writeText(j.text); toast("Copied. You can paste it on this phone."); } catch { clip.select(); } }), btn("Put on Computer", async e => { if (!clip.value) { try { clip.value = await navigator.clipboard.readText(); } catch {} } if (!clip.value) return toast("Write or paste the text first."); if (await act({ op: "clip_set", text: clip.value }, e.target)) toast("You can paste it on the computer now."); }, "go"))));
+    act({ op: "files_list" }).then(j => { if (!j || c.signal.aborted) return; sent.replaceChildren(el("div", { class: "sec" }, "From your computer"), ...(j.sent.length ? j.sent.map(f => row(f.name, `${bytes(f.size)} · ${when(f.at)}`, b => load({ id: f.id, name: f.name }, b))) : [el("p", { class: "dim small" }, "On the computer, click a file with the right button and choose Send to Phone.")])); });
+  }
+  main.append(mineOwn); if (about.browse) act({ op: "files_list", dir }).then(j => { if (!j || c.signal.aborted) return; const p = n => dir ? dir + "/" + n : n; mineOwn.replaceChildren(...(dir ? [] : [el("div", { class: "sec" }, "All my files")]), ...j.list.map(f => f.dir ? row(f.name, "Folder", () => location.hash = "#/files/" + encodeURIComponent(p(f.name)), "files") : row(f.name, `${bytes(f.size)} · ${when(f.at)}`, b => load({ path: p(f.name), name: f.name }, b)))); if (!j.list.length) mineOwn.append(el("p", { class: "dim small" }, "This folder is empty.")); if (j.more) mineOwn.append(el("p", { class: "dim small" }, "There are more files than can be shown here.")); });
+}
+
+/** Notifications while the page is closed. They need an address with a certificate, and on an iPhone the page has to be on
+    the Home Screen first; that is Apple's rule. */
+async function bell(on) {
+  if (!on) { try { const g = await navigator.serviceWorker.getRegistration(), s = g && await g.pushManager.getSubscription(); if (s) await s.unsubscribe(); } catch {} return !!await act({ op: "push", sub: null }); }
+  if (await Notification.requestPermission() !== "granted") { toast("Notifications are blocked for this page in your browser's settings."); return false; }
+  try { await navigator.serviceWorker.register("/sw.js"); const g = await navigator.serviceWorker.ready, k = un64(about.pushkey.replace(/-/g, "+").replace(/_/g, "/")); const old = await g.pushManager.getSubscription(); if (old) await old.unsubscribe(); const s = (await g.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k })).toJSON(); await share(); return !!await act({ op: "push", sub: { endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth, at: location.origin } }); } catch (e) { toast("Notifications could not be turned on: " + e.message); return false; }
 }
 
 const open = new Set(), pictures = new Map();
@@ -191,17 +241,21 @@ async function mine() {
   const main = el("div", { class: "main" }); page(el("div", { class: "top" }, ib("back", "Back", () => location.hash = "#/"), el("h1", {}, "This phone")), main); const j = await act({ op: "hello" }); if (!j) return; about = j; const k = "#k=" + encodeURIComponent(btoa(JSON.stringify(me)));
   const box = (t, p, ...n) => el("div", { class: "sheet" }, el("h2", {}, t), el("p", {}, p), ...n), link = (u, t) => el("a", { class: "btn go", href: u + "/" + k, rel: "noreferrer" }, t);
   main.append(box(j.host || "Your computer", `Connected as “${j.me}”. New tasks go to ${j.model || "the model set on the computer"}.`));
+  const apple = /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone, can = isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  if (can) { const b = btn(j.push ? "Turn Off" : "Turn On", async () => { b.disabled = true; if (await bell(!j.push)) mine(); b.disabled = false; }, j.push ? "" : "go"); main.append(box("Notifications", j.push ? "This phone tells you when an agent needs you or is done, also when this page is closed. A tap opens this computer, even at a new address." : "Hear when an agent needs you or is done, also when this page is closed.", b)); }
+  else if (apple && isSecureContext) main.append(box("Notifications", "On an iPhone, notifications work from the Home Screen: tap Share, then Add to Home Screen. Copy the connection here, open Meridian from the Home Screen, and paste it there as the code. This works best with an address of your own, because the free one changes.", btn("Copy the Connection", async () => { try { await navigator.clipboard.writeText("k=" + btoa(JSON.stringify(me))); toast("Copied. Anyone who has it can control your agents, so paste it only there."); } catch { toast("It could not be copied."); } })));
+  else main.append(box("Notifications", "They work when you open this website with the Everywhere address, which has a certificate."));
   if (j.url && location.origin !== j.url) main.append(box("Away from home", "This address works from everywhere while your computer is on. It changes when the computer restarts, so come back here at home for the new one.", link(j.url, "Open the Everywhere Address"))); else if (!j.url) main.append(box("Away from home", "This website can only be opened from the same network. To use it everywhere, choose Everywhere on the computer, in Settings under Phone."));
   if (j.lan.length && location.protocol === "https:") main.append(box("At home", "In the same network as your computer you can use its own address. It stays the same more often.", link(j.lan[0], "Open the Home Address")));
   main.append(box("Disconnect", "This phone can then no longer see or control your agents.", btn("Disconnect This Phone", async e => { if (!confirm("Disconnect this phone?")) return; e.target.disabled = true; try { await call({ op: "bye" }); } catch {} keep(null); location.hash = "#/"; start(); }, "bad")));
 }
 
-function route() { if (!me) return start(); const [, a, id, tab] = location.hash.slice(1).split("/"); here = location.hash; if (a === "t" && id) task(id, tab || ""); else if (a === "me") mine(); else list(); }
+function route() { if (!me) return start(); const [, a, id, tab] = location.hash.slice(1).split("/"); here = location.hash; if (a === "t" && id) task(id, tab || ""); else if (a === "me") mine(); else if (a === "files") files(id); else list(); }
 async function begin() {
-  try { me = JSON.parse(localStorage.getItem("meridian") || "null"); } catch {} const h = location.hash, m = h.match(/^#([pk])=(.+)$/); if (m) history.replaceState(null, "", "/");
+  try { me = JSON.parse(localStorage.getItem("meridian") || "null"); } catch {} const h = location.hash, m = h.match(/^#([pk])=([^/]+)(\/.*)?$/); if (m) history.replaceState(null, "", "/" + (m[3] ? "#" + m[3] : ""));
   if (m && m[1] === "k") { try { const j = JSON.parse(atob(decodeURIComponent(m[2]))); if (/^[0-9a-f]{16}$/.test(j.id) && un64(j.key).length === 32) keep({ id: j.id, key: j.key, host: String(j.host || "") }); } catch {} }
   if (m && m[1] === "p") { page(el("div", { class: "pair" }, el("img", { src: "/icon.png", alt: "" }), el("h2", {}, "Connecting…"))); try { await pair(m[2]); } catch (e) { if (!me) return start(e instanceof TypeError ? "Your computer cannot be reached." : e.message); toast(e.message); } }
   if (me) { try { about = await call({ op: "hello" }); if (/^#[0-9a-f]{6}$/i.test(about.accent)) document.documentElement.style.setProperty("--accent", about.accent); } catch (e) { if (e instanceof Gone) return lost(); } } route();
 }
-addEventListener("hashchange", () => { if (/^#[pk]=/.test(location.hash)) begin(); else if (location.hash !== here) route(); }); begin();
+addEventListener("hashchange", () => { if (/^#[pk]=/.test(location.hash)) begin(); else if (location.hash !== here) route(); }); if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", e => { if (e.data && /^\//.test(e.data.to)) location.hash = "#" + e.data.to; }); begin();
 })();

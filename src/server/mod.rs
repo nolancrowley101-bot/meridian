@@ -47,7 +47,7 @@ pub struct Srv {
     clients: HashMap<u32, Client>, next_client: u32, surfs: HashMap<Sid, Surface>, next_sid: Sid, serial: u32,
     pub wins: Vec<Window>, popups: Vec<Sid>, ghosts: Vec<Ghost>, pub ws: usize,
     mx: f32, my: f32, pub mods: u32, caps: bool, buttons: u32, ptr_focus: Option<(Sid, f32, f32)>, kb_focus: Option<Sid>, cursor: Cursor, last_cursor: IRect,
-    grab: Option<(Sid, Grab, f32, f32, Rect)>, snap_hint: Option<[f32; 4]>, eaten: HashSet<u32>, last_click: (Instant, f32, f32), selection: Option<(u32, u32)>, under: Option<Sid>,
+    grab: Option<(Sid, Grab, f32, f32, Rect)>, snap_hint: Option<[f32; 4]>, eaten: HashSet<u32>, last_click: (Instant, f32, f32), selection: Option<(u32, u32)>, board: Option<String>, under: Option<Sid>,
     damage: Vec<IRect>, want_frame: bool, start: Instant, pub sh: shell::Shell,
     /// Somebody driving this desktop waits for the picture to stop changing: (give up at, last change).
     calm: Option<(Instant, Instant)>,
@@ -61,7 +61,7 @@ pub fn run() -> ! {
     let th = Theme::new(&cfg);
     let mut s = Srv { be, cv: Canvas::new(w, h, 1.0), lw: 0.0, lh: 0.0, scale: 1.0, cfg, th, wall: vec![], frost: vec![], wall_key: String::new(), clients: HashMap::new(), next_client: 1, surfs: HashMap::new(), next_sid: 1, serial: 1,
         wins: vec![], popups: vec![], ghosts: vec![], ws: 0, mx: 0.0, my: 0.0, mods: 0, caps: false, buttons: 0, ptr_focus: None, kb_focus: None, cursor: Cursor::Shape(1), last_cursor: IRect::default(),
-        grab: None, snap_hint: None, eaten: HashSet::new(), last_click: (Instant::now(), 0.0, 0.0), selection: None, under: None, damage: vec![], want_frame: false, start: Instant::now(), sh: shell::Shell::new(), calm: None };
+        grab: None, snap_hint: None, eaten: HashSet::new(), last_click: (Instant::now(), 0.0, 0.0), selection: None, board: None, under: None, damage: vec![], want_frame: false, start: Instant::now(), sh: shell::Shell::new(), calm: None };
     let dir = crate::wire::runtime_dir(); let sock = format!("{dir}/wayland-0"); let _ = std::fs::remove_file(&sock);
     let l = std::os::unix::net::UnixListener::bind(&sock).unwrap_or_else(|e| { eprintln!("{sock}: {e}"); std::process::exit(1) });
     let _ = l.set_nonblocking(true);
@@ -515,7 +515,8 @@ impl Srv {
         if m != 0 || k == keys::CAPS { self.send_mods(); }
         if m == keys::SUPER { if down { self.sh.super_alone = true } else if std::mem::take(&mut self.sh.super_alone) && self.cfg.on("keys.super") && !self.recording() { self.toggle_launcher(); } } else if down { self.sh.super_alone = false; }
         if !down && m == keys::ALT { self.finish_switch(); }
-        if down && m == 0 && self.shell_key(k) { self.eaten.insert(k); return; }
+        if down && m == 0 { if self.sh.hold == 0 { self.sh.hold = k; } let mine = self.shell_key(k); if !self.sh.listening() { self.sh.hold = 0; } if mine { self.eaten.insert(k); return; } }
+        if !down && k == self.sh.hold && self.sh.listening() { self.sh.hush(false); self.damage_all(); }
         if !down && self.eaten.remove(&k) { return; }
         if self.locked() { return; }
         if let Some(s) = self.kb_focus {

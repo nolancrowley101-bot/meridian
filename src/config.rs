@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 pub struct Config { pub map: BTreeMap<String, String> }
 
 pub const DEFAULTS: &[(&str, &str)] = &[
-    ("theme", "dark"), ("accent", "#4c8dff"), ("wallpaper", "meridian"), ("icons", "meridian"), ("web", "off"), ("web.port", "8765"), ("scale", "0"), ("animations", "true"), ("glass", "0.7"),
+    ("theme", "dark"), ("accent", "#4c8dff"), ("wallpaper", "meridian"), ("icons", "meridian"), ("web", "off"), ("web.port", "8765"), ("web.host", ""), ("phone.clip", "true"), ("phone.files", "false"), ("scale", "0"), ("animations", "true"), ("glass", "0.7"),
     ("menubar", "true"), ("menubar.autohide", "false"), ("clock.24h", "false"), ("clock.date", "false"), ("clock.center", "false"),
     ("dock.position", "bottom"), ("dock.style", "floating"), ("dock.align", "center"), ("dock.size", "50"), ("dock.zoom", "1"), ("dock.autohide", "false"), ("dock.titles", "false"), ("dock.launcher", "true"), ("dock.running", "true"), ("dock.trash", "true"),
     ("dock.pins", "files,agents,terminal,firefox-esr,editor,viewer,calculator,monitor,store,settings"),
@@ -15,7 +15,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("tiling", "false"), ("tiling.layout", "main"), ("tiling.main", "55"), ("tiling.gap", "10"), ("snap", "true"),
     ("corner.tl", "none"), ("corner.tr", "none"), ("corner.bl", "none"), ("corner.br", "none"),
     ("widget.clock", "none"), ("widget.system", "none"), ("widget.agents", "none"),
-    ("mouse.speed", "1.0"), ("mouse.natural-scroll", "false"),
+    ("voice.lang", "auto"), ("voice.send", "false"), ("sleep.lid", "true"), ("sleep.idle", "0"), ("updates", "on"), ("mouse.speed", "1.0"), ("mouse.natural-scroll", "false"),
     ("agent.provider", "claude"), ("agent.claude.model", "claude-opus-5-6"), ("agent.effort", "medium"), ("agent.claude-code.model", "claude-opus-5-6"), ("agent.codex.model", "gpt-6-astra"),
     ("agent.openai.url", ""), ("agent.openai.model", ""), ("agent.openai.vision", "false"), ("agent.openai.context", "0"),
     ("agent.local.url", "http://localhost:11434/v1"), ("agent.local.model", ""), ("agent.local.vision", "false"), ("agent.local.context", "32000"),
@@ -27,8 +27,8 @@ pub struct Action { pub id: &'static str, pub group: &'static str, pub name: &'s
 const fn act(id: &'static str, group: &'static str, name: &'static str, keys: &'static str, cmd: &'static str) -> Action { Action { id, group, name, keys, cmd } }
 /// Everything with a shortcut, and the shortcut it has until the user chooses another. `bind.<id>` in the preferences holds
 /// theirs: one or more, separated by spaces, or `none`.
-pub const ACTIONS: [Action; 63] = [
-    act("agents-stop", "Agents", "Stop all agents", "super+esc", "agents-stop"), act("agents", "Agents", "Open Agents", "super+a", "launch agents"), act("ask-agent", "Agents", "Ask your agent about the screen", "super+space", "ask-agent now"), act("ask", "Agents", "New task for an agent", "shift+super+a", "launch agents new"),
+pub const ACTIONS: [Action; 64] = [
+    act("agents-stop", "Agents", "Stop all agents", "super+esc", "agents-stop"), act("agents", "Agents", "Open Agents", "super+a", "launch agents"), act("ask-agent", "Agents", "Ask your agent about the screen", "super+space", "ask-agent now"), act("talk", "Agents", "Talk to your agent (hold and speak)", "super+v", "talk hold"), act("ask", "Agents", "New task for an agent", "shift+super+a", "launch agents new"),
     act("launcher", "Desktop", "Open launcher", "ctrl+space", "launcher"), act("overview", "Desktop", "Show all windows", "super+w", "overview"), act("desktop", "Desktop", "Show the desktop", "super+d", "desktop"), act("keys", "Desktop", "Show all shortcuts", "super+/", "keys"),
     act("control", "Desktop", "Open quick settings", "super+s", "control"), act("calendar", "Desktop", "Open calendar", "super+n", "calendar"), act("lock", "Desktop", "Lock screen", "super+l", "lock"), act("screenshot", "Desktop", "Take a picture of the screen", "print", "screenshot"), act("screenshot-window", "Desktop", "Take a picture of the window", "alt+print", "screenshot #"),
     act("theme", "Desktop", "Switch light or dark", "none", "toggle theme"), act("dnd", "Desktop", "Do not disturb", "none", "toggle dnd"), act("dock-hide", "Desktop", "Hide or show the dock", "none", "toggle dock.autohide"), act("layout-next", "Desktop", "Next desktop layout", "none", "layout next"),

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 pub const REACH: [(&str, &str, &str, &str); 3] = [("off", "Nowhere", "The website is off.", "eye-off"), ("lan", "This Network", "Phones on the same Wi-Fi or cable network.", "network"), ("everywhere", "Everywhere", "From any place, through Cloudflare's free tunnel.", "phone")];
 #[derive(Default)]
-pub struct Phone { now: Arc<Mutex<J>>, busy: Arc<AtomicBool>, code: bool, started: bool, known: usize, joined: String, qr: (String, usize, Vec<bool>), via: usize }
+pub struct Phone { now: Arc<Mutex<J>>, busy: Arc<AtomicBool>, code: bool, started: bool, known: usize, joined: String, qr: (String, usize, Vec<bool>), via: usize, token: String, said: String }
 fn when(t: i64) -> String { let d = (unsafe { libc::time(std::ptr::null_mut()) } - t).max(0); if d < 600 { "Used just now".into() } else if d < 7200 { format!("Used {} minutes ago", d / 60) } else if d < 172_800 { format!("Used {} hours ago", d / 3600) } else { format!("Used {} days ago", d / 86400) } }
 impl Phone {
     /// Hear from the agent service about once a second. While a code is on the screen this also keeps it valid.
@@ -57,6 +57,12 @@ impl Phone {
     pub fn page(&mut self, ui: &mut Ui, c: &mut Row) {
         c.y += ui.para(c.x, c.y, c.w, "A website on this computer lets you follow and control your agents from your phone: give tasks, answer their questions, stop them, look at their screen. Choose who can open it.") + 14.0;
         c.y += self.choices(ui, c.x, c.y, c.w) + 18.0; c.y += self.more(ui, c.x, c.y, c.w, true) + 18.0;
-        c.head(ui, "Good to know"); let h = ui.para(c.x + 2.0, c.y, c.w - 4.0, "Only phones you connect here can see or do anything, and what they send is encrypted with their own key. The way for Everywhere is a free Cloudflare tunnel, for which Cloudflare's terms apply. Its address changes when this computer restarts; the menu on the phone's page shows the new one while you are at home."); c.y += h + 10.0;
+        if ui.cfg.get("web") != "off" { c.head(ui, "What phones may do"); c.card(ui, 2); c.toggle(ui, "Share the clipboard", "phone.clip"); c.toggle(ui, "Look through my files, without changing them", "phone.files"); c.y += 14.0; }
+        if ui.cfg.get("web") == "everywhere" {
+            c.head(ui, "An address of my own"); c.y += ui.para(c.x + 2.0, c.y, c.w - 4.0, "The free address changes with every start. One that stays needs a domain at Cloudflare: make a tunnel there under Zero Trust, Networks, Tunnels, let its public hostname point to http://localhost:8765, and enter both here.".replace("8765", ui.cfg.get("web.port")).as_str()) + 10.0; let own = !ui.cfg.get("web.host").is_empty();
+            let mut h = ui.cfg.get("web.host").to_string(); let (ch, _) = ui.field(rect(c.x, c.y, c.w * 0.42, 34.0), "webhost", &mut h, "agents.example.com", false); if ch { set(ui, "web.host", h.trim()); } let mut t = std::mem::take(&mut self.token); ui.field(rect(c.x + c.w * 0.42 + 10.0, c.y, c.w * 0.58 - 100.0, 34.0), "webtoken", &mut t, if own { "Token (saved ones are not shown)" } else { "The tunnel's token" }, true); self.token = t;
+            if ui.btn(rect(c.x + c.w - 80.0, c.y, 80.0, 34.0), "Save", Kind::Plain) && !self.token.trim().is_empty() { let t = std::mem::take(&mut self.token); let t = t.split_whitespace().last().unwrap_or("").to_string(); self.said = match crate::wire::init_call(&format!("agentkey tunnel {t}")) { Ok(_) => "Saved. The website moves there in a few seconds.".into(), Err(e) => e }; } c.y += 42.0; if !self.said.is_empty() { let s = self.said.clone(); c.y += ui.para(c.x + 2.0, c.y, c.w, &s) + 6.0; } c.y += 8.0;
+        }
+        c.head(ui, "Good to know"); let h = ui.para(c.x + 2.0, c.y, c.w - 4.0, "Only phones you connect here can see or do anything, and what they send is encrypted with their own key. The way for Everywhere is a free Cloudflare tunnel, for which Cloudflare's terms apply. Its address changes when this computer restarts. Turn on notifications in the menu of the phone's page: they bring the new address along."); c.y += h + 10.0;
     }
 }

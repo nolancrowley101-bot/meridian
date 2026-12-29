@@ -56,6 +56,10 @@ pub struct Shell {
     /// When the right button went down, if it was the last one; the screen at that moment; the other app's menu that ours stands next to.
     pub right: Option<Instant>, shot: Option<Shot>, pub strip: Option<Sid>, pub strip_hot: bool, pub strip_at: Option<Rect>,
     hover: Option<usize>, dock_hover: Option<usize>, bar_hover: Option<usize>, clock: String, date: String, date_short: String, opened: Instant, net: String, batt: Option<(u32, bool)>, polled: Instant, dock_shown: bool, files: Vec<String>, linux_n: usize,
+    /// What the machine reports: Wi-Fi, Bluetooth, sound, power. And the volume or brightness that is being shown while it changes.
+    hw: [crate::json::J; 4], osd: Option<(&'static str, f32, Instant)>, woke: String, told: [String; 3],
+    /// Listening to the microphone: 0 not, 1 yes, 2 turning speech into words. The key that is held, and what came out of it.
+    hear: u8, pub hold: u32, heard: Arc<Mutex<Option<Result<String, String>>>>,
 }
 
 fn tm(off_months: i32) -> (libc::tm, libc::tm) {
@@ -97,12 +101,18 @@ pub fn load_apps() -> Vec<App> {
 }
 
 impl Shell {
+    /// Stop listening. What was said becomes text, unless it is to be forgotten.
+    pub fn listening(&self) -> bool { self.hear == 1 }
+    pub fn hush(&mut self, forget: bool) {
+        let was = self.hear; self.hold = 0; self.hear = if forget || was != 1 { 0 } else { 2 }; if was != 1 { return; } let out = self.heard.clone(); let lang = crate::config::Config::load().get("voice.lang").to_string();
+        std::thread::spawn(move || { let _ = crate::wire::init_call("mic stop"); let b = std::fs::read(crate::services::HEARD).unwrap_or_default(); let _ = std::fs::remove_file(crate::services::HEARD); if !forget { *out.lock().unwrap() = Some(crate::voice::text(&b, &lang)); } });
+    }
     pub fn new() -> Shell {
         Shell { over: Over::None, lock: None, apps: load_apps(), toasts: vec![], past: vec![], hot_btn: None, super_alone: false, binds: HashMap::new(), record: None, bar_shown: false, dock_in: false, dock_since: Instant::now() - Duration::from_secs(9), dock_along: 0.0, corner: 0, drag: None, last_ws: 0, put_away: vec![], load: (0.0, 0.0, 0, 0), pressed: false, last_input: Instant::now(), right: None, shot: None, strip: None, strip_hot: false, strip_at: None, hover: None, dock_hover: None, bar_hover: None, clock: String::new(), date: String::new(), date_short: String::new(),
-            opened: Instant::now(), net: String::new(), batt: None, polled: Instant::now() - Duration::from_secs(9), dock_shown: false, files: vec![], linux_n: 0, watch: watch(), agents: None }
+            opened: Instant::now(), net: String::new(), batt: None, polled: Instant::now() - Duration::from_secs(9), dock_shown: false, files: vec![], linux_n: 0, watch: watch(), agents: None, hw: Default::default(), osd: None, woke: String::new(), told: Default::default(), hear: 0, hold: 0, heard: Default::default() }
     }
     pub fn animating(&self) -> bool { (self.opened.elapsed() < Duration::from_millis(140) && !matches!(self.over, Over::None)) || self.toasts.iter().any(|t| { let e = t.t.elapsed().as_millis(); e < 180 || e > 4800 }) }
-    pub fn next_tick(&self) -> i32 { if self.toasts.is_empty() && self.lock.as_ref().is_none_or(|l| l.wait.is_none()) { 1000 } else { 100 } }
+    pub fn next_tick(&self) -> i32 { if self.hear == 0 && self.osd.is_none() && self.toasts.is_empty() && self.lock.as_ref().is_none_or(|l| l.wait.is_none()) { 1000 } else { 100 } }
     pub fn forget(&mut self, s: Sid) { if let Over::Switch(v, i) = &mut self.over { v.retain(|x| *x != s); *i = (*i).min(v.len().saturating_sub(1)); } if self.hot_btn.is_some_and(|h| h.0 == s) { self.hot_btn = None; } }
 }
 
@@ -221,7 +231,7 @@ impl Srv {
 
     // ---- menus ----
     fn open(&mut self, o: Over) { self.sh.over = o; self.sh.hover = None; self.sh.opened = if self.anim() { Instant::now() } else { self.start }; self.damage_all(); }
-    fn dismiss(&mut self) { if !matches!(self.sh.over, Over::None) { self.sh.over = Over::None; self.sh.hover = None; self.damage_all(); } }
+    fn dismiss(&mut self) { if matches!(self.sh.over, Over::Ask { .. }) && self.sh.hear > 0 { self.sh.hush(true); } if !matches!(self.sh.over, Over::None) { self.sh.over = Over::None; self.sh.hover = None; self.damage_all(); } }
     fn open_menu(&mut self, mut items: Vec<Item>, x: f32, y: f32, up: bool, bar: Option<usize>) {
         if self.sh.right.is_some() && crate::client::ui::asks() { if !items.is_empty() { items.push(sep()); } items.push(item(crate::client::ui::ASK, &self.cfg.bind("ask-agent"), "ask-agent")); }
         let w = items.iter().map(|i| font::width(&i.label, 13.5, Weight::Regular) + if i.key.is_empty() { 0.0 } else { font::width(&keys::pretty(&i.key), 12.0, Weight::Regular) + 28.0 }).fold(130.0, f32::max) + 52.0;
@@ -270,6 +280,11 @@ impl Srv {
         if self.locked() || !crate::client::ui::asks() { return; } if self.sh.shot.is_none() { self.remember(); } let k = self.scale; let Some(s) = &mut self.sh.shot else { return };
         let (w, h) = ((THUMB.0 * k) as i32, (THUMB.1 * k) as i32); s.small[0] = Some(image::shrink(&s.px, s.w, s.h, w, h)); let (cw, ch, px) = s.part(1); s.small[1] = (!s.win.empty()).then(|| image::shrink(&px, cw, ch, w, h)); self.ptr_leave(); self.open(Over::Ask { q: String::new(), part: 0 });
     }
+    /// The words that were spoken go where the cursor is.
+    fn listen(&mut self) {
+        let Some(r) = self.sh.heard.lock().unwrap().take() else { return }; if self.sh.hear != 2 { return; } self.sh.hear = 0; self.damage_all();
+        match r { Ok(t) => { let Over::Ask { q, .. } = &mut self.sh.over else { return }; if !q.is_empty() && !q.ends_with(' ') { q.push(' '); } q.push_str(&t); if self.cfg.on("voice.send") { self.send_ask(); } } Err(e) => self.notify("I did not get that", &e) }
+    }
     fn send_ask(&mut self) {
         let Over::Ask { q, part } = &self.sh.over else { return }; let (q, part) = (q.trim().to_string(), *part); self.dismiss(); let Some(s) = self.sh.shot.take() else { return }; let w = self.sh.watch.clone();
         std::thread::spawn(move || {
@@ -303,7 +318,7 @@ impl Srv {
                 if self.cfg.get("launcher.place") == "dock" && self.side() != "none" { let (p, v) = self.dock_layout(); let b = v.iter().find(|i| i.1.id == "launcher").map_or(p, |i| i.0); let x = (b.x - 8.0).min(self.lw - w - 8.0).max(8.0); let y = (b.y - 8.0).min(self.lh - h - 8.0).max(8.0); return match self.side() { "left" => rect(p.right() + 8.0, y, w, h), "right" => rect(p.x - w - 8.0, y, w, h), "top" => rect(x, p.bottom() + 8.0, w, h), _ => rect(x, p.y - h - 8.0, w, h) }; }
                 rect(((self.lw - w) / 2.0).round(), (self.lh * 0.16).round(), w, h) }
             Over::Keys => { let h = (self.lh - 80.0).min(660.0); let w = (self.lw - 60.0).min(1060.0); rect(((self.lw - w) / 2.0).round(), ((self.lh - h) / 2.0).round(), w, h) }
-            Over::Control => { let h = 336.0 + if self.sh.past.is_empty() { 0.0 } else { 34.0 + self.sh.past.len().min(3) as f32 * 52.0 } + if backlight().is_some() { 52.0 } else { 0.0 }; rect(self.lw - 348.0, self.status_menu_y(h), 338.0, h) }
+            Over::Control => { let h = 336.0 + (self.tiles().len().div_ceil(2) as f32 - 3.0) * 58.0 + self.sliders().len() as f32 * 52.0 + if self.sh.past.is_empty() { 0.0 } else { 34.0 + self.sh.past.len().min(3) as f32 * 52.0 }; rect(self.lw - 348.0, self.status_menu_y(h), 338.0, h) }
             Over::Calendar(_) => { let x = self.bar_layout().iter().find(|b| b.1 == BarItem::Clock).map_or(self.lw, |b| b.0.cx() - 150.0); rect(x.min(self.lw - 310.0), self.status_menu_y(330.0), 300.0, 330.0) }
             Over::Switch(v, _) => { let w = (v.len().min(5) as f32 * 196.0 + 20.0).min(self.lw - 20.0); rect((self.lw - w) / 2.0, (self.lh - 186.0) / 2.0, w, 186.0) }
             Over::Overview => rect(0.0, 0.0, self.lw, self.lh),
@@ -312,6 +327,16 @@ impl Srv {
             Over::None => Rect::default(),
         }
     }
+    /// The tiles of quick settings: icon, name, what it says below, the command, and whether it is on.
+    fn tiles(&self) -> Vec<(&'static str, &'static str, String, String, bool)> {
+        let mut v = vec![]; let of = |on: bool| if on { "On".to_string() } else { "Off".to_string() };
+        if self.sh.hw[0]["card"].on() { let w = &self.sh.hw[0]; let on = w["on"].on(); v.push(("wifi", "Wi-Fi", if w["state"].str() == "connected" { w["name"].str().into() } else if on { "Not connected".into() } else { of(false) }, if on && w["state"].str() != "connected" { "launch settings wifi".into() } else { format!("hw wifi {}", if on { "off" } else { "on" }) }, on)); }
+        if self.sh.hw[1]["card"].on() { let on = self.sh.hw[1]["on"].on(); let n = self.sh.hw[1]["devices"].arr().iter().find(|d| d["connected"].on()).map_or(of(on), |d| d["name"].str().into()); v.push(("bluetooth", "Bluetooth", n, format!("hw bluetooth {}", if on { "off" } else { "on" }), on)); }
+        for (i, l, c) in TILES { let k = c.split(' ').nth(1).unwrap(); let on = if k == "theme" { self.th.dark } else { self.cfg.on(k) }; v.push((i, l, of(on), c.into(), on)); } v
+    }
+    /// The sliders of quick settings: icon, command and value.
+    fn sliders(&self) -> Vec<(&'static str, &'static str, f32)> { let mut v = vec![]; if let Some((x, m)) = volume(&self.sh.hw[2]) { v.push((if m { "mute" } else { "sound" }, "volume", if m { 0.0 } else { x })); } if let Some((p, m)) = backlight() { v.push(("sun", "brightness", std::fs::read_to_string(format!("{p}/brightness")).ok().and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(1.0) / m as f32)); } v }
+    fn power_btns(&self) -> Vec<(&'static str, &'static str, &'static str)> { let mut v = vec![("lock", "Lock", "lock"), ("restart", "Restart", "ask reboot"), ("power", "Shut down", "ask poweroff")]; if self.sh.hw[3]["sleep"].on() { v.insert(1, ("moon", "Sleep", "sleep")); } v }
     fn ask_field(&self, p: Rect) -> Rect { rect(p.x + THUMB.0 + 34.0, p.y + 54.0, p.w - THUMB.0 - 52.0, THUMB.1 - 40.0) }
     fn over_hits(&self) -> Vec<(Rect, String)> {
         let p = self.over_rect(); let mut v: Vec<(Rect, String)> = vec![];
@@ -319,11 +344,11 @@ impl Srv {
             Over::Menu { items, .. } => { let mut y = p.y + 6.0; for i in items { let h = row_h(i); v.push((rect(p.x + 6.0, y, p.w - 12.0, h), i.cmd.clone())); y += h; } }
             Over::Launcher { q, res, .. } => if q.is_empty() { for (i, a) in self.sh.apps.iter().enumerate() { let n = self.columns(); v.push((rect(p.x + 14.0 + (i % n) as f32 * 122.4, p.y + 74.0 + (i / n) as f32 * 112.0, 122.0, 108.0), format!("launch {}", a.id))); } } else { for (i, r) in res.iter().enumerate() { v.push((rect(p.x + 8.0, p.y + 70.0 + i as f32 * 50.0, p.w - 16.0, 48.0), r.cmd.clone())); } },
             Over::Control => {
-                for (i, t) in TILES.iter().enumerate() { v.push((rect(p.x + 12.0 + (i % 2) as f32 * 159.0, p.y + 12.0 + (i / 2) as f32 * 58.0, 155.0, 52.0), t.2.to_string())); }
-                for (i, (c, _)) in crate::config::ACCENTS.iter().enumerate() { v.push((rect(p.x + 16.0 + i as f32 * 39.0, p.y + 190.0, 32.0, 32.0), format!("set accent {c}"))); }
-                let mut y = p.y + 234.0; if backlight().is_some() { v.push((rect(p.x + 12.0, y, p.w - 24.0, 44.0), "brightness".into())); y += 52.0; }
-                y += 44.0;
-                for (i, c) in ["lock", "ask reboot", "ask poweroff"].iter().enumerate() { v.push((rect(p.x + 12.0 + i as f32 * 106.0, y, 102.0, 46.0), c.to_string())); }
+                let tl = self.tiles(); for (i, t) in tl.iter().enumerate() { v.push((rect(p.x + 12.0 + (i % 2) as f32 * 159.0, p.y + 12.0 + (i / 2) as f32 * 58.0, 155.0, 52.0), t.3.clone())); }
+                let mut y = p.y + 16.0 + tl.len().div_ceil(2) as f32 * 58.0; for (i, (c, _)) in crate::config::ACCENTS.iter().enumerate() { v.push((rect(p.x + 16.0 + i as f32 * 39.0, y, 32.0, 32.0), format!("set accent {c}"))); }
+                y += 44.0; for (_, c, _) in self.sliders() { v.push((rect(p.x + 12.0, y, p.w - 24.0, 44.0), c.into())); y += 52.0; }
+                y += 44.0; let b = self.power_btns(); let w = (p.w - 24.0 + 4.0) / b.len() as f32;
+                for (i, c) in b.iter().enumerate() { v.push((rect(p.x + 12.0 + i as f32 * w, y, w - 4.0, 46.0), c.2.to_string())); }
                 if !self.sh.past.is_empty() { v.push((rect(p.right() - 76.0, y + 54.0, 64.0, 24.0), "clear-notifications".into())); }
             }
             Over::Calendar(_) => { v.push((rect(p.right() - 72.0, p.y + 14.0, 28.0, 28.0), "cal -1".into())); v.push((rect(p.right() - 42.0, p.y + 14.0, 28.0, 28.0), "cal 1".into())); }
@@ -339,7 +364,7 @@ impl Srv {
             Over::Confirm(_, _, c) => { v.push((rect(p.x + 20.0, p.bottom() - 56.0, 164.0, 36.0), "dismiss".into())); v.push((rect(p.x + 196.0, p.bottom() - 56.0, 164.0, 36.0), c.clone())); }
             Over::Ask { .. } => {
                 let f = self.ask_field(p); let n = if self.sh.shot.as_ref().is_some_and(|s| s.win.empty()) { 2 } else { 3 }; let w = f.w / n as f32; for (i, k) in [0, 1, 2].into_iter().filter(|k| n == 3 || *k != 1).enumerate() { v.push((rect(f.x + i as f32 * w, f.bottom() + 10.0, w, 30.0), format!("ask-part {k}"))); }
-                v.push((rect(p.right() - 226.0, p.bottom() - 48.0, 98.0, 34.0), "dismiss".into())); v.push((rect(p.right() - 118.0, p.bottom() - 48.0, 100.0, 34.0), "ask-send".into()));
+                if crate::voice::there() && !self.sh.hw[2]["in"].arr().is_empty() { v.push((rect(f.right() - 38.0, f.bottom() - 38.0, 32.0, 32.0), "talk click".into())); } v.push((rect(p.right() - 226.0, p.bottom() - 48.0, 98.0, 34.0), "dismiss".into())); v.push((rect(p.right() - 118.0, p.bottom() - 48.0, 100.0, 34.0), "ask-send".into()));
             }
             Over::None | Over::Keys => {}
         }
@@ -425,7 +450,7 @@ impl Srv {
         if let Over::Menu { .. } = self.sh.over { if self.sh.opened.elapsed() > Duration::from_millis(350) { if let Some(i) = self.sh.hover { let c = self.over_hits()[i].1.clone(); self.run_over(&c); } } }
     }
     fn run_over(&mut self, c: &str) {
-        if c == "ask-send" { return self.send_ask(); } if let (Some(n), Over::Ask { part, .. }) = (c.strip_prefix("ask-part "), &mut self.sh.over) { *part = n.parse().unwrap_or(0); return self.damage_all(); }
+        if c == "ask-send" { return self.send_ask(); } if c == "talk click" { return self.command(c); } if let (Some(n), Over::Ask { part, .. }) = (c.strip_prefix("ask-part "), &mut self.sh.over) { *part = n.parse().unwrap_or(0); return self.damage_all(); }
         let stay = matches!(self.sh.over, Over::Control | Over::Calendar(_)) && !c.starts_with("ask") && c != "lock"; let stay = stay || (matches!(self.sh.over, Over::Overview) && c.starts_with("ws "));
         if !stay { self.dismiss(); } else { self.damage_all(); } self.command(c);
     }
@@ -448,6 +473,8 @@ impl Srv {
         let c = keys::chord(k, self.mods); let hit = self.sh.binds.get(&c).cloned(); if hit.as_deref() == Some("agents-stop") { self.command("agents-stop"); return true; }
         // Settings is waiting for a new shortcut: it gets the keys, whatever they do otherwise
         if self.recording() { return false; }
+        // the keys for volume, brightness, sleep and power do the same everywhere
+        if let Some(c) = match k { 113 => Some("mute"), 114 => Some("quieter"), 115 => Some("louder"), 224 => Some("darker"), 225 => Some("brighter"), 142 | 0x1ff => Some("sleep"), _ => None } { if k != 0x1ff || self.cfg.on("sleep.lid") { self.command(c); } return true; } if k == 116 && !self.locked() { self.command("ask poweroff"); return true; }
         let ch = keys::ch(k, self.mods | if self.caps { keys::LOCK } else { 0 }).filter(|_| self.mods & (keys::CTRL | keys::ALT | keys::SUPER) == 0);
         if let Some(l) = &mut self.sh.lock {
             if l.wait.is_some() { return true; }
@@ -476,6 +503,7 @@ impl Srv {
             Over::None => {}
             Over::Switch(..) => return true,
             Over::Ask { q, .. } => {
+                if self.sh.hear == 1 && matches!(k, keys::ENTER | keys::KPENTER) { self.sh.hush(false); self.damage_all(); return true; }
                 match k { keys::ESC => self.dismiss(), keys::ENTER | keys::KPENTER => self.send_ask(), keys::BACKSPACE if self.mods & keys::CTRL != 0 => { let e = q.trim_end().rfind(' ').map_or(0, |i| i + 1); q.truncate(e); } keys::BACKSPACE => { q.pop(); }
                     _ => match ch { Some(c) if c != '\t' => if q.len() < 4000 { q.push(c) }, _ => { if hit.as_deref() == Some("ask-agent now") { self.dismiss(); } return true; } } }
                 self.damage_r(r); return true;
@@ -585,6 +613,8 @@ impl Srv {
             "overview" => if matches!(self.sh.over, Over::Overview) { self.dismiss() } else { self.open(Over::Overview) },
             "cal" => if let Over::Calendar(o) = &mut self.sh.over { *o += r.parse::<i32>().unwrap_or(0); self.damage_all(); },
             "record" => self.sh.record = if p == "on" { self.active().filter(|w| w.app == "settings").map(|w| w.sid) } else { None },
+            // hold the key and speak; the words appear in the question. A click on the microphone starts and stops it, too
+            "talk" => { if self.sh.hear == 0 { if !matches!(self.sh.over, Over::Ask { .. }) { self.sh.shot = None; self.open_ask(); } if !matches!(self.sh.over, Over::Ask { .. }) { return; } match crate::wire::init_call("mic start") { Ok(_) => { self.sh.hear = 1; self.sh.hold = if p == "hold" { self.sh.hold } else { 0 }; } Err(e) => { self.sh.hold = 0; self.notify("The microphone", &e) } } } else if self.sh.hear == 1 && p != "hold" { self.sh.hush(false); } self.damage_all(); }
             "ask-agent" => { if p == "now" { self.sh.shot = None; } self.open_ask() }
             // an app has no use for a right click: it gets a menu all the same
             "ask-menu" if self.sh.right.is_some() && matches!(self.sh.over, Over::None) => { let (x, y) = (self.mx, self.my); self.open_menu(vec![], x, y, false, None) }
@@ -598,11 +628,16 @@ impl Srv {
             }
             "toggle" => { let v = if p == "theme" { if self.th.dark { "light" } else { "dark" } } else if self.cfg.on(p) { "false" } else { "true" }; self.set(p, v) }
             "notify" => { let (t, b) = r.split_once('|').unwrap_or((r, "")); self.notify(t, b) }
+            "clipboard" => self.clipboard(p),
             "clear-notifications" => { self.sh.past.clear(); self.damage_all() }
             "lock" => { self.dismiss(); self.ptr_leave(); self.sh.lock = Some(Lock { pw: String::new(), err: String::new(), wait: None }); self.damage_all() }
             "ask" => { let (t, b) = if p == "reboot" { ("Restart now?", "Restart") } else { ("Shut down now?", "Shut Down") }; self.open(Over::Confirm(t.into(), b.into(), format!("power {p}"))) }
             "power" => if let Err(e) = crate::wire::init_call(p) { self.notify("That did not work", &e) },
-            "brightness" => if let (Some((p, m)), Some((r, _))) = (backlight(), self.over_hits().iter().find(|h| h.1 == "brightness").cloned()) { let v = ((self.mx - r.x - 40.0) / (r.w - 56.0)).clamp(0.05, 1.0); let _ = std::fs::write(format!("{p}/brightness"), ((v * m as f32) as u32).to_string()); self.damage_all() },
+            "brightness" | "volume" => if let Some((r, _)) = self.over_hits().iter().find(|h| h.1 == c).cloned() { let v = ((self.mx - r.x - 40.0) / (r.w - 56.0)).clamp(0.0, 1.0); self.level(c, v); }
+            "louder" | "quieter" | "mute" => if let Some((v, m)) = volume(&self.sh.hw[2]) { if c == "mute" { self.request("sound out mute toggle"); self.sh.osd = Some((if m { "sound" } else { "mute" }, if m { v } else { 0.0 }, Instant::now())); } else { let n = (v + if c == "louder" { 0.05 } else { -0.05 }).clamp(0.0, 1.0); self.level("volume", n); self.sh.osd = Some(("sound", n, Instant::now())); } self.damage_all(); },
+            "brighter" | "darker" => if let Some((_, _, v)) = self.sliders().into_iter().find(|s| s.1 == "brightness") { let n = (v + if c == "brighter" { 0.08 } else { -0.08 }).clamp(0.04, 1.0); self.level("brightness", n); self.sh.osd = Some(("sun", n, Instant::now())); self.damage_all(); },
+            "hw" => self.request(l.trim_start_matches("hw").trim()),
+            "sleep" => if self.sh.hw[3]["sleep"].on() { self.dismiss(); self.command("lock"); self.request("sleep"); },
             "screenshot" => {
                 let dir = format!("{}/Pictures", crate::config::home()); let _ = std::fs::create_dir_all(&dir); let (n, _) = tm(0);
                 let f = format!("Screenshot {:04}-{:02}-{:02} at {:02}.{:02}.{:02}.png", n.tm_year + 1900, n.tm_mon + 1, n.tm_mday, n.tm_hour, n.tm_min, n.tm_sec);
@@ -613,6 +648,21 @@ impl Srv {
             }
             _ => {}
         }
+    }
+    /// Ask the service manager for something without waiting; if it goes wrong the user hears of it.
+    fn request(&mut self, q: &str) { let w = self.sh.watch.clone(); let q = q.to_string(); std::thread::spawn(move || if let Err(e) = crate::wire::init_call(&q) { w.notes.lock().unwrap().push(("That did not work".into(), e)); }); }
+    fn level(&mut self, what: &str, v: f32) {
+        if what == "volume" { self.request(&format!("sound out vol {:.0}", v * 100.0)); let mut o = self.sh.hw[2]["out"].arr().to_vec(); for d in &mut o { if d["on"].on() { d.set("vol", (v * 100.0) as i64); d.set("mute", v == 0.0); } } self.sh.hw[2].set("out", crate::json::J::Arr(o)); }
+        else if let Some((p, m)) = backlight() { let _ = std::fs::write(format!("{p}/brightness"), ((v.max(0.04) * m as f32) as u32).to_string()); } self.damage_all();
+    }
+    /// What changed about the machine since the last look.
+    fn machine(&mut self) {
+        let st = |n: &str| std::fs::read_to_string(format!("/run/status/{n}")).unwrap_or_default(); let j = |n: &str| crate::json::J::parse(&st(n)).unwrap_or(crate::json::J::Null);
+        let new = [j("wifi"), j("bluetooth"), j("sound"), j("power")]; if new != self.sh.hw { if new[1]["ask"] != self.sh.hw[1]["ask"] && !new[1]["ask"].is_null() { self.notify_with("A Bluetooth device wants to connect", "Open Settings to answer.", "launch settings bluetooth"); } self.sh.hw = new; self.damage_bar(); if matches!(self.sh.over, Over::Control) { self.damage_all(); } }
+        let f = |p: &str| std::fs::read_to_string(p).unwrap_or_default().trim().to_string(); let t = [f("/run/new-version"), f("/run/version-failed"), f("/run/version-new")]; if t != self.sh.told { let o = std::mem::replace(&mut self.sh.told, t.clone());
+            if !t[0].is_empty() && t[0] != o[0] { self.notify_with(&format!("Meridian {} is here", t[0]), "Click to see what is new.", "launch settings updates"); } if !t[1].is_empty() && t[1] != o[1] { self.notify_with(&format!("Version {} did not start", t[1]), "Meridian went back to the version before it. Your files are untouched.", "launch settings updates"); } if !t[2].is_empty() && t[2] != o[2] { self.notify_with(&format!("Welcome to Meridian {}", t[2]), "The update is done.", "launch settings updates"); } }
+        let w = st("woke"); if w != self.sh.woke { let first = self.sh.woke.is_empty() && self.start.elapsed() < Duration::from_secs(8); self.sh.woke = w; if !first { self.be.wake(); self.sh.last_input = Instant::now(); self.damage_all(); } }
+        let idle = self.cfg.num("sleep.idle"); if idle > 0.0 && self.sh.last_input.elapsed() > Duration::from_secs_f32(idle * 60.0) && self.agents_live().is_empty() { self.sh.last_input = Instant::now(); self.command("sleep"); }
     }
     /// An app by its id or by the name people see; "browser" is whichever one is installed.
     pub fn find_app(&self, n: &str) -> Option<App> {
@@ -655,15 +705,17 @@ impl Srv {
     fn toast_rects(&self) -> Vec<Rect> { let mut y = if self.has_bar() { BAR + 10.0 } else { 12.0 }; self.sh.toasts.iter().map(|n| { let h = 44.0 + n.lines().len() as f32 * 17.0; let r = rect(self.lw - 340.0, y, 328.0, h); y += h + 8.0; r }).collect() }
     fn toast_at(&self) -> Option<usize> { self.toast_rects().iter().position(|r| r.contains(self.mx, self.my)) }
     pub fn tick(&mut self) {
+        self.listen();
         self.agents_tick();
         let (n, _) = tm(0); let h = n.tm_hour; let t = if self.cfg.on("clock.24h") { format!("{h:02}:{:02}", n.tm_min) } else { format!("{}:{:02} {}", (h + 11) % 12 + 1, n.tm_min, if h < 12 { "AM" } else { "PM" }) };
         if t != self.sh.clock { self.sh.clock = t; self.sh.date = format!("{}, {} {}", DAYS[n.tm_wday as usize % 7], MONTHS[n.tm_mon as usize % 12], n.tm_mday); self.sh.date_short = format!("{} {} {}", &DAYS[n.tm_wday as usize % 7][..3], &MONTHS[n.tm_mon as usize % 12][..3], n.tm_mday); self.damage_widgets(); if self.locked() { self.damage_all() } else { self.damage_bar() } }
+        if self.sh.osd.is_some_and(|o| o.2.elapsed() > Duration::from_millis(1500)) { self.sh.osd = None; self.damage_all(); }
         if self.sh.toasts.iter().any(|t| t.t.elapsed() > Duration::from_secs(5)) { self.sh.toasts.retain(|t| t.t.elapsed() <= Duration::from_secs(5)); self.damage_all(); }
         let done = self.sh.lock.as_ref().and_then(|l| l.wait.as_ref()).and_then(|w| *w.lock().unwrap());
         if let Some(ok) = done { if ok { self.sh.lock = None; self.pointer(); } else if let Some(l) = &mut self.sh.lock { l.wait = None; l.err = "That password is not right. Try again.".into(); } self.damage_all(); }
         if self.sh.polled.elapsed() > Duration::from_secs(3) {
             self.sh.polled = Instant::now(); unsafe { while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {} }
-            let net = address(); let bat = battery(); if net != self.sh.net || bat != self.sh.batt { self.sh.net = net; self.sh.batt = bat; self.damage_bar(); }
+            self.machine(); let net = address(); let bat = battery(); if net != self.sh.net || bat != self.sh.batt { self.sh.net = net; self.sh.batt = bat; self.damage_bar(); }
             if self.cfg.get("widget.system") != "none" { let c: Vec<u64> = std::fs::read_to_string("/proc/stat").unwrap_or_default().lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect(); let all: u64 = c.iter().take(8).sum(); let idle = c.get(3).unwrap_or(&0) + c.get(4).unwrap_or(&0); let o = self.sh.load; let d = all.saturating_sub(o.2).max(1) as f32;
                 let m = std::fs::read_to_string("/proc/meminfo").unwrap_or_default(); let g = |k: &str| m.lines().find_map(|l| l.strip_prefix(k)?.split_whitespace().next()?.parse::<f32>().ok()).unwrap_or(0.0); self.sh.load = ((1.0 - idle.saturating_sub(o.3) as f32 / d).clamp(0.0, 1.0), 1.0 - g("MemAvailable:") / g("MemTotal:").max(1.0), all, idle); self.damage_widgets(); }
             // pick up newly installed or removed Linux apps
@@ -686,6 +738,7 @@ impl Srv {
         let t = &self.th;
         if !full { self.draw_dock(cv); if !self.has_bar() || self.bar_up() { self.draw_bar(cv); } }
         if !matches!(self.sh.over, Over::None) { self.draw_over(cv); }
+        if let Some((ic, v, _)) = self.sh.osd { let r = rect(((self.lw - 240.0) / 2.0).round(), self.lh * 0.8, 240.0, 52.0); self.panel(cv, r, 16.0); icon(cv, ic, r.x + 28.0, r.cy(), 20.0, t.text); let b = rect(r.x + 54.0, r.cy() - 3.0, r.w - 76.0, 6.0); cv.rrect(b, 3.0, t.press); cv.rrect(rect(b.x, b.y, b.w * v, 6.0), 3.0, t.accent); }
         let mut y = if self.has_bar() { BAR + 10.0 } else { 12.0 };
         for n in &self.sh.toasts {
             let e = n.t.elapsed().as_secs_f32(); let k = if self.anim() { ease(e / 0.18).min(ease((5.0 - e) / 0.2)) } else { 1.0 }; let body = n.lines(); let h = 44.0 + body.len() as f32 * 17.0;
@@ -707,7 +760,7 @@ impl Srv {
                 BarItem::Ws(n) => { let used = self.wins.iter().any(|w| w.mapped && w.ws == n); let on = n == self.ws; if on { cv.rrect(rect(r.cx() - 7.0, r.cy() - 3.5, 14.0, 7.0), 3.5, t.accent) } else { cv.circle(r.cx(), r.cy(), if hot { 4.0 } else { 3.2 }, if used { t.dim } else { alpha(t.dim, 0.4) }) } }
                 BarItem::Agents => { let l = self.agents_live(); let ask = l.iter().any(|t| t["status"].str() == "asking"); let c = if ask { t.accent } else { t.text }; icon(cv, "agent", r.x + 14.0, r.cy(), 18.0, c); if ask { cv.circle(r.x + 31.0, r.cy(), 7.0, t.accent); cv.text_in(rect(r.x + 24.0, r.cy() - 7.0, 14.0, 14.0), Align::Center, 11.0, Weight::Bold, t.on_accent, "?"); } else { cv.text_in(rect(r.x + 24.0, r.y, 14.0, r.h), Align::Center, 13.0, Weight::Medium, c, &l.len().to_string()); } }
                 BarItem::Control => {
-                    icon(cv, if self.sh.net.is_empty() { "offline" } else { "network" }, r.x + 18.0, r.cy(), 17.0, t.text);
+                    icon(cv, if self.sh.net.is_empty() { "offline" } else if self.sh.hw[0]["state"].str() == "connected" { "wifi" } else { "network" }, r.x + 18.0, r.cy(), 17.0, t.text);
                     if let Some((p, ch)) = self.sh.batt { let x = r.x + 44.0; icon(cv, "battery", x, r.cy(), 21.0, t.text); cv.rrect(rect(x - 7.0, r.cy() - 2.0, 11.0 * p as f32 / 100.0, 4.5), 1.0, if ch { t.good } else if p < 15 { t.danger } else { t.text }); }
                     icon(cv, "settings", r.right() - 18.0, r.cy(), 17.0, t.text)
                 }
@@ -763,22 +816,21 @@ impl Srv {
                 cv.clip = old;
             }
             Over::Control => {
-                self.panel(cv, p, 18.0); let n = TILES.len();
-                for (i, (r, _)) in hits.iter().enumerate().take(n) {
-                    let (ic, l, c) = TILES[i]; let k = c.split(' ').nth(1).unwrap(); let on = if k == "theme" { t.dark } else { self.cfg.on(k) };
-                    cv.rrect(*r, 12.0, if hv == Some(i) { t.press } else { t.hover }); cv.circle(r.x + 26.0, r.cy(), 15.0, if on { t.accent } else { t.press }); icon(cv, ic, r.x + 26.0, r.cy(), 16.0, if on { t.on_accent } else { t.text });
-                    cv.text(r.x + 50.0, r.y + 10.0, 13.0, Weight::Medium, t.text, l); cv.text(r.x + 50.0, r.y + 27.0, 12.0, Weight::Regular, t.dim, if on { "On" } else { "Off" });
+                self.panel(cv, p, 18.0); let tl = self.tiles(); let n = tl.len();
+                for ((i, (r, _)), (ic, l, sub, _, on)) in hits.iter().enumerate().zip(&tl) {
+                    cv.rrect(*r, 12.0, if hv == Some(i) { t.press } else { t.hover }); cv.circle(r.x + 26.0, r.cy(), 15.0, if *on { t.accent } else { t.press }); icon(cv, ic, r.x + 26.0, r.cy(), 16.0, if *on { t.on_accent } else { t.text });
+                    cv.text(r.x + 50.0, r.y + 10.0, 13.0, Weight::Medium, t.text, l); cv.text_in(rect(r.x + 50.0, r.y + 27.0, r.w - 56.0, 16.0), Align::Left, 12.0, Weight::Regular, t.dim, sub);
                 }
                 let ac = self.cfg.get("accent");
                 for (i, (c, _)) in crate::config::ACCENTS.iter().enumerate() { let r = hits[n + i].0; let col = rgb(u32::from_str_radix(&c[1..], 16).unwrap()); cv.circle(r.cx(), r.cy(), if hv == Some(n + i) { 13.0 } else { 11.5 }, col); if *c == ac { cv.circle(r.cx(), r.cy(), 4.0, rgb(0xffffff)); } }
-                let mut y = p.y + 234.0; let mut k = n + 8;
-                if let Some((bp, m)) = backlight() { let r = hits[k].0; k += 1; let v = std::fs::read_to_string(format!("{bp}/brightness")).ok().and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(1.0) / m as f32; cv.rrect(r, 12.0, t.hover); icon(cv, "sun", r.x + 22.0, r.cy(), 18.0, t.text); let b = rect(r.x + 40.0, r.cy() - 3.0, r.w - 56.0, 6.0); cv.rrect(b, 3.0, t.press); cv.rrect(rect(b.x, b.y, b.w * v, 6.0), 3.0, t.accent); cv.circle(b.x + b.w * v, b.cy(), 8.0, rgb(0xffffff)); y += 52.0; }
+                let mut y = p.y + 60.0 + n.div_ceil(2) as f32 * 58.0; let mut k = n + 8;
+                for (ic, _, v) in self.sliders() { let r = hits[k].0; k += 1; cv.rrect(r, 12.0, t.hover); icon(cv, ic, r.x + 22.0, r.cy(), 18.0, t.text); let b = rect(r.x + 40.0, r.cy() - 3.0, r.w - 56.0, 6.0); let v = v.clamp(0.0, 1.0); cv.rrect(b, 3.0, t.press); cv.rrect(rect(b.x, b.y, b.w * v, 6.0), 3.0, t.accent); cv.circle(b.x + b.w * v, b.cy(), 8.0, rgb(0xffffff)); y += 52.0; }
                 icon(cv, if self.sh.net.is_empty() { "offline" } else { "network" }, p.x + 28.0, y + 18.0, 18.0, t.dim); cv.text(p.x + 48.0, y + 10.0, 13.0, Weight::Regular, t.dim, &if self.sh.net.is_empty() { "Not connected".to_string() } else { format!("Connected, {}", self.sh.net) });
                 if let Some((b, c)) = self.sh.batt { cv.text_in(rect(p.x, y + 8.0, p.w - 18.0, 20.0), Align::Right, 13.0, Weight::Regular, t.dim, &format!("{b}%{}", if c { " charging" } else { "" })); }
                 y += 44.0;
-                for (i, (ic, l)) in [("lock", "Lock"), ("restart", "Restart"), ("power", "Shut down")].iter().enumerate() { let r = hits[k + i].0; cv.rrect(r, 12.0, if hv == Some(k + i) { t.press } else { t.hover }); icon(cv, ic, r.cx(), r.y + 15.0, 17.0, t.text); cv.text_in(rect(r.x, r.y + 26.0, r.w, 16.0), Align::Center, 12.0, Weight::Regular, t.dim, l); }
+                let pb = self.power_btns(); for (i, (ic, l, _)) in pb.iter().enumerate() { let r = hits[k + i].0; cv.rrect(r, 12.0, if hv == Some(k + i) { t.press } else { t.hover }); icon(cv, ic, r.cx(), r.y + 15.0, 17.0, t.text); cv.text_in(rect(r.x, r.y + 26.0, r.w, 16.0), Align::Center, 12.0, Weight::Regular, t.dim, l); }
                 if !self.sh.past.is_empty() {
-                    y += 54.0; cv.text(p.x + 16.0, y + 5.0, 13.0, Weight::Bold, t.text, "Notifications"); cv.text_in(hits[k + 3].0, Align::Center, 12.5, Weight::Medium, t.accent, "Clear all"); y += 30.0;
+                    y += 54.0; cv.text(p.x + 16.0, y + 5.0, 13.0, Weight::Bold, t.text, "Notifications"); cv.text_in(hits[k + pb.len()].0, Align::Center, 12.5, Weight::Medium, t.accent, "Clear all"); y += 30.0;
                     for (a, b) in self.sh.past.iter().take(3) { let r = rect(p.x + 12.0, y, p.w - 24.0, 48.0); cv.rrect(r, 10.0, t.hover); cv.text_in(rect(r.x + 12.0, r.y + 6.0, r.w - 24.0, 18.0), Align::Left, 13.0, Weight::Medium, t.text, a); cv.text_in(rect(r.x + 12.0, r.y + 24.0, r.w - 24.0, 18.0), Align::Left, 12.5, Weight::Regular, t.dim, b); y += 52.0; }
                 }
             }
@@ -809,11 +861,11 @@ impl Srv {
                 let a = rect(p.x + 18.0, p.y + 54.0, THUMB.0, THUMB.1); cv.rrect(a, 10.0, t.hover);
                 match self.sh.shot.as_ref().and_then(|s| s.small.get(*part)?.as_ref()) { Some(i) => { let (w, h) = (i.w as f32 / self.scale, i.h as f32 / self.scale); let r = rect(a.cx() - w / 2.0, a.cy() - h / 2.0, w, h); cv.image(&i.px, i.w, i.h, r, 8.0, 1.0); cv.stroke_rrect(r, 8.0, 1.0, t.line); } None => { icon(cv, "eye-off", a.cx(), a.cy() - 12.0, 28.0, t.faint); cv.text_in(rect(a.x, a.cy() + 10.0, a.w, 20.0), Align::Center, 13.0, Weight::Regular, t.dim, "Only your words"); } }
                 let f = self.ask_field(p); cv.rrect(f, 10.0, t.hover); cv.stroke_rrect(f, 10.0, 1.5, t.accent); let l = font::wrap(q, 15.0, Weight::Regular, f.w - 28.0); let rows = ((f.h - 16.0) / 21.0) as usize; let from = l.len().saturating_sub(rows); let mut end = (f.x + 13.0, f.y + 9.0);
-                if q.is_empty() { cv.text(f.x + 14.0, f.y + 9.0, 15.0, Weight::Regular, t.faint, "What do you need help with?"); } for (i, s) in l[from..].iter().enumerate() { let y = f.y + 9.0 + i as f32 * 21.0; let w = cv.text(f.x + 14.0, y, 15.0, Weight::Regular, t.text, s); end = (f.x + 14.0 + w + if q.ends_with(' ') { 4.0 } else { 0.5 }, y); } cv.fill(rect(end.0, end.1, 1.5, 19.0), t.accent);
-                let n = hits.len() - 2; let b = hits[0].0.offset(0.0, slide); cv.rrect(rect(b.x, b.y, f.w, b.h), 9.0, t.hover);
+                if q.is_empty() { cv.text(f.x + 14.0, f.y + 9.0, 15.0, Weight::Regular, t.faint, match self.sh.hear { 1 => "Listening…", 2 => "Turning it into words…", _ => "What do you need help with?" }); } for (i, s) in l[from..].iter().enumerate() { let y = f.y + 9.0 + i as f32 * 21.0; let w = cv.text(f.x + 14.0, y, 15.0, Weight::Regular, t.text, s); end = (f.x + 14.0 + w + if q.ends_with(' ') { 4.0 } else { 0.5 }, y); } cv.fill(rect(end.0, end.1, 1.5, 19.0), t.accent);
+                let mic = hits.iter().any(|h| h.1 == "talk click"); let n = hits.len() - 2 - mic as usize; let b = hits[0].0.offset(0.0, slide); if mic { let r = hits[n].0.offset(0.0, slide); let on = self.sh.hear == 1; cv.circle(r.cx(), r.cy(), 16.0, if on { t.danger } else if hv == Some(n) { t.press } else { t.hover }); icon(cv, "mic", r.cx(), r.cy(), 16.0, if on { rgb(0xffffff) } else { t.text }); } cv.rrect(rect(b.x, b.y, f.w, b.h), 9.0, t.hover);
                 for (i, (r, c)) in hits.iter().take(n).enumerate() { let r = r.offset(0.0, slide); let k: usize = c[9..].parse().unwrap_or(0); let on = k == *part; if on { cv.rrect(r.inset(2.0), 7.0, t.accent); } else if hv == Some(i) { cv.rrect(r.inset(2.0), 7.0, t.press); } cv.text_in(r, Align::Center, 13.0, Weight::Medium, if on { t.on_accent } else { t.text }, ["Whole Screen", "This Window", "No Picture"][k]); }
                 let to = crate::agent::model::Provider::load(&self.cfg).name(); cv.text_in(rect(p.x + 20.0, p.bottom() - 48.0, p.w - 256.0, 34.0), Align::Left, 12.5, Weight::Regular, t.dim, &font::ellipsize(&if to.is_empty() { "No AI model has been set up yet".to_string() } else if *part == 2 { format!("Goes to {to}") } else { format!("The picture goes to {to}") }, 12.5, Weight::Regular, p.w - 256.0));
-                for (i, (r, _)) in hits.iter().enumerate().skip(n) { let r = r.offset(0.0, slide); let main = i == n + 1; cv.rrect(r, 9.0, if main { mix(t.accent, rgb(0xffffff), if hv == Some(i) { 0.12 } else { 0.0 }) } else if hv == Some(i) { t.press } else { t.hover }); cv.text_in(r, Align::Center, 14.0, Weight::Medium, if main { t.on_accent } else { t.text }, if main { "Ask" } else { "Cancel" }); }
+                for (i, (r, _)) in hits.iter().enumerate().skip(n + mic as usize) { let r = r.offset(0.0, slide); let main = i == hits.len() - 1; cv.rrect(r, 9.0, if main { mix(t.accent, rgb(0xffffff), if hv == Some(i) { 0.12 } else { 0.0 }) } else if hv == Some(i) { t.press } else { t.hover }); cv.text_in(r, Align::Center, 14.0, Weight::Medium, if main { t.on_accent } else { t.text }, if main { "Ask" } else { "Cancel" }); }
             }
             Over::Keys => {
                 cv.fill(rect(0.0, 0.0, self.lw, self.lh), 0x50000000); self.panel(cv, p, 18.0); cv.text(p.x + 26.0, p.y + 20.0, 19.0, Weight::Bold, t.text, "Shortcuts"); cv.text_in(rect(p.x, p.y + 20.0, p.w - 26.0, 24.0), Align::Right, 13.0, Weight::Regular, t.dim, "Change them in Settings, under Shortcuts");
@@ -888,6 +940,8 @@ fn bind_items(s: Sid, v: &[Item]) -> Vec<Item> { v.iter().map(|i| Item { cmd: if
 fn scan(d: &str, depth: u32, out: &mut Vec<String>) {
     for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with('.') || out.len() > 3000 { continue; } let p = format!("{d}/{n}"); let dir = e.file_type().is_ok_and(|t| t.is_dir()); out.push(p.clone()); if dir && depth < 4 { scan(&p, depth + 1, out); } }
 }
+/// The volume of what sound is played through, and whether it is muted.
+fn volume(j: &crate::json::J) -> Option<(f32, bool)> { let d = j["out"].arr().iter().find(|d| d["on"].on()).or(j["out"].arr().first())?; Some((d["vol"].int() as f32 / 100.0, d["mute"].on())) }
 fn backlight() -> Option<(String, u32)> { let e = std::fs::read_dir("/sys/class/backlight").ok()?.flatten().next()?; let p = e.path().to_string_lossy().into_owned(); let m = std::fs::read_to_string(format!("{p}/max_brightness")).ok()?.trim().parse().ok()?; Some((p, m)) }
 /// Follows links the way a program inside /linux would, where "/usr" means "/linux/usr".
 fn inside(mut p: String) -> String {

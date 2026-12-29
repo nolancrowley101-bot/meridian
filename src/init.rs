@@ -9,13 +9,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{atomic::Ordering::Relaxed, Mutex};
 use std::time::{Duration, Instant};
 
 pub const UID: u32 = 1000;
 const LABEL: &str = "MERIDIAN";
 
-fn log(s: &str) {
+pub fn log(s: &str) {
     if let Ok(mut f) = fs::OpenOptions::new().write(true).open("/dev/kmsg") { let _ = f.write_all(format!("<5>meridian: {s}\n").as_bytes()); } // one write is one log line
     // the same line on the first serial port, if there is one: the simplest way to see inside a virtual machine.
     // The port stays open for good and never blocks; closing it would wait up to 30 s for a listener that may not exist.
@@ -23,15 +23,15 @@ fn log(s: &str) {
     let f = SERIAL.get_or_init(|| std::os::unix::fs::OpenOptionsExt::custom_flags(fs::OpenOptions::new().write(true), libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC).open("/dev/ttyS0").ok());
     if let Some(mut f) = f.as_ref() { let _ = f.write_all(format!("meridian: {s}\r\n").as_bytes()); }
 }
-fn c(s: &str) -> CString { CString::new(s.replace('\0', "")).unwrap() }
-fn mnt(src: &str, dst: &str, ty: &str, flags: libc::c_ulong, data: &str) -> bool {
+pub fn c(s: &str) -> CString { CString::new(s.replace('\0', "")).unwrap() }
+pub fn mnt(src: &str, dst: &str, ty: &str, flags: libc::c_ulong, data: &str) -> bool {
     let _ = fs::create_dir_all(dst);
     let r = unsafe { libc::mount(c(src).as_ptr(), c(dst).as_ptr(), c(ty).as_ptr(), flags, c(data).as_ptr() as _) } == 0;
     if !r { log(&format!("mount {dst}: {}", std::io::Error::last_os_error())); }
     r
 }
-fn cmdline(flag: &str) -> bool { fs::read_to_string("/proc/cmdline").unwrap_or_default().split_whitespace().any(|w| w == flag) }
-fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
+pub fn cmdline(flag: &str) -> bool { fs::read_to_string("/proc/cmdline").unwrap_or_default().split_whitespace().any(|w| w == flag) }
+pub fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
     let o = Command::new(cmd).args(args).stdin(Stdio::null()).output().map_err(|e| format!("{cmd}: {e}"))?;
     if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into()) } else { Err(format!("{} failed: {}", cmd.rsplit('/').next().unwrap(), String::from_utf8_lossy(&o.stderr).trim())) }
 }
@@ -72,9 +72,12 @@ pub fn pid1() -> ! {
         cmd.spawn().map(|c| c.id() as i32).unwrap_or(-1)
     };
     let mut mgr = spawn();
+    // a new version that has no desktop after five minutes gives way to the one before it
+    if crate::update::trying() { unsafe { alarm(300); } }
     loop {
         let s = unsafe { sigwaitinfo(&sig, std::ptr::null_mut()) };
-        if s == SIGCHLD {
+        if s == SIGALRM { if !Path::new("/run/version-good").exists() { log("the new version did not start properly"); halt(false); } }
+        else if s == SIGCHLD {
             loop {
                 let p = unsafe { waitpid(-1, std::ptr::null_mut(), WNOHANG) };
                 if p <= 0 { break; }
@@ -94,7 +97,9 @@ fn halt(off: bool) -> ! {
         while t.elapsed() < Duration::from_millis(1500) { let r = waitpid(-1, std::ptr::null_mut(), WNOHANG); if r < 0 { break; } if r == 0 { std::thread::sleep(Duration::from_millis(20)); } }
         kill(-1, SIGKILL);
         sync();
-        for m in ["/linux", "/linux", "/usr/lib/devtools", "/usr/lib/openclaw", "/home", "/data"] { if umount2(c(m).as_ptr(), 0) != 0 { umount2(c(m).as_ptr(), MNT_DETACH); } }
+        // everything that was opened, last first, so that the disk is left in order
+        let all: Vec<String> = fs::read_to_string("/proc/mounts").unwrap_or_default().lines().filter_map(|l| l.split(' ').nth(1)).filter(|m| !["/", "/proc", "/sys", "/dev"].contains(m)).map(String::from).collect();
+        for m in all.iter().rev() { if umount2(c(m).as_ptr(), 0) != 0 { umount2(c(m).as_ptr(), MNT_DETACH); } }
         sync();
         reboot(if off { LINUX_REBOOT_CMD_POWER_OFF } else { LINUX_REBOOT_CMD_RESTART });
     }
@@ -104,40 +109,38 @@ fn halt(off: bool) -> ! {
 // ---- service manager ----
 
 /// Where settings that must survive a restart live: the data partition when installed, memory when running live.
-fn state() -> &'static str { if Path::new("/data/.meridian").exists() { "/data/etc" } else { "/etc/meridian" } }
+pub fn state() -> &'static str { if Path::new("/data/.meridian").exists() { "/data/etc" } else { "/etc/meridian" } }
 fn chown(p: &str, uid: u32) { unsafe { libc::chown(c(p).as_ptr(), uid, uid); } }
 
-fn ext_label(dev: &str) -> Option<String> {
+/// The file system of a Meridian data volume, if there is one on this device: btrfs, or ext4 from the first versions.
+pub fn data_volume(dev: &str) -> Option<&'static str> {
     use std::os::unix::fs::FileExt;
-    let f = fs::File::open(dev).ok()?;
-    let mut b = [0u8; 1024]; f.read_exact_at(&mut b, 1024).ok()?;
-    if b[0x38..0x3a] != [0x53, 0xef] { return None; }
-    Some(String::from_utf8_lossy(&b[0x78..0x88]).trim_end_matches('\0').into())
+    let f = fs::File::open(dev).ok()?; let mut b = [0u8; 1024]; let is = |b: &[u8]| String::from_utf8_lossy(b).trim_end_matches('\0') == LABEL;
+    if f.read_exact_at(&mut b, 0x10000).is_ok() && &b[0x40..0x48] == b"_BHRfS_M" && is(&b[0x12b..0x22b]) { return Some("btrfs"); }
+    if f.read_exact_at(&mut b, 1024).is_ok() && b[0x38..0x3a] == [0x53, 0xef] && is(&b[0x78..0x88]) { return Some("ext4"); } None
 }
-fn block_devs() -> Vec<String> {
+pub fn block_devs() -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir("/sys/class/block").into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     v.sort(); v
 }
+pub fn open_data(dev: &str, kind: &str, at: &str) -> bool { mnt(dev, at, kind, libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOATIME, if kind == "btrfs" { "compress=zstd:1,discard=async" } else { "" }) }
+/// Where the layer above the developer tools is, and the work folder that has to be next to it.
+fn layer(data: &str) -> (String, String) { if crate::snaps::is_subvolume(&format!("{data}/linux")) { (format!("{data}/linux/up"), format!("{data}/linux/work")) } else { (format!("{data}/linux"), format!("{data}/.linux-work")) } }
 fn mount_data() {
-    // disks can take a moment to appear; only wait if this kernel was started by an installed system
-    let deadline = Instant::now() + Duration::from_secs(if cmdline("meridian.installed") { 10 } else { 0 });
+    if !cmdline("meridian.installed") { return; }
+    // disks can take a moment to appear
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         for d in block_devs() {
-            let dev = format!("/dev/{d}");
-            if ext_label(&dev).as_deref() == Some(LABEL) && cmdline("meridian.installed") {
-                let _ = Command::new("/sbin/e2fsck").args(["-p", &dev]).stdout(Stdio::null()).status();
-                if mnt(&dev, "/data", "ext4", libc::MS_NOSUID | libc::MS_NODEV | libc::MS_RELATIME, "") {
-                    log(&format!("data volume on {dev}"));
-                    for (d, t) in [("home", "/home"), ("linux", "/linux")] {
-                        let _ = fs::create_dir_all(format!("/data/{d}")); let _ = fs::create_dir_all(t);
-                        mnt(&format!("/data/{d}"), t, "", libc::MS_BIND, "");
-                    }
-                    let _ = fs::create_dir_all("/data/etc");
-                    return;
-                }
+            let dev = format!("/dev/{d}"); let Some(kind) = data_volume(&dev) else { continue };
+            if kind == "ext4" { let _ = Command::new("/sbin/e2fsck").args(["-p", &dev]).stdout(Stdio::null()).status(); }
+            if open_data(&dev, kind, "/data") {
+                log(&format!("data volume on {dev}")); *crate::update::DATA.lock().unwrap() = dev; if let Some(e) = crate::snaps::carry_out() { log(&e); }
+                let up = layer("/data").0; for (d, t) in [("/data/home", "/home"), (&up, "/linux")] { let _ = fs::create_dir_all(d); let _ = fs::create_dir_all(t); mnt(d, t, "", libc::MS_BIND, ""); }
+                let _ = fs::create_dir_all("/data/etc"); crate::update::arrived(); return;
             }
         }
-        if Instant::now() > deadline { return; }
+        if Instant::now() > deadline { return log("the data volume was not found"); }
         std::thread::sleep(Duration::from_millis(200));
     }
 }
@@ -162,7 +165,7 @@ fn hotplug() {
             let n = libc::recv(s, b.as_mut_ptr() as _, b.len(), 0);
             if n <= 0 { std::thread::sleep(Duration::from_millis(200)); continue; }
             let m = String::from_utf8_lossy(&b[..n as usize]).into_owned();
-            if m.starts_with("add@") || m.starts_with("change@") { std::thread::sleep(Duration::from_millis(20)); fix_perms(); network(); }
+            if m.starts_with("add@") || m.starts_with("change@") { crate::drivers::plugged(&m); std::thread::sleep(Duration::from_millis(20)); fix_perms(); network(); }
         }
     }
 }
@@ -171,7 +174,7 @@ fn network() {
     let mut up = NICS.lock().unwrap();
     for e in fs::read_dir("/sys/class/net").into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if n == "lo" || up.contains(&n) || !e.path().join("device").exists() { continue; }
+        if n == "lo" || up.contains(&n) || !e.path().join("device").exists() || e.path().join("phy80211").exists() { continue; } // Wi-Fi has its own way in `services`
         up.push(n.clone());
         log(&format!("network interface {n}"));
         std::thread::spawn(move || loop {
@@ -193,9 +196,11 @@ fn as_user(cmd: &mut Command) -> &mut Command {
     cmd.env_clear().envs(env).current_dir("/home/user");
     unsafe { cmd.pre_exec(|| { libc::setgroups(0, std::ptr::null()); if libc::setgid(UID) != 0 || libc::setuid(UID) != 0 { return Err(std::io::Error::last_os_error()); } Ok(()) }) }
 }
+static SESSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn session() {
     let mut fails = 0;
     loop {
+        SESSIONS.fetch_add(1, Relaxed);
         let t = Instant::now();
         let out = fs::File::create("/run/log/session.log").map(Stdio::from).unwrap_or(Stdio::null());
         let st = as_user(Command::new("/usr/bin/meridian").arg("server")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(out).status();
@@ -212,9 +217,9 @@ static AGENTS: Mutex<Option<(std::process::ChildStdin, u32)>> = Mutex::new(None)
 fn agent_keys() -> Vec<(String, String)> { fs::read_to_string(format!("{}/agent-keys", state())).unwrap_or_default().lines().filter_map(|l| l.split_once(' ')).map(|(a, b)| (a.to_string(), b.to_string())).collect() }
 /// OpenClaw and the developer tools come as read-only images: on the disk of an installed system, otherwise on the disc or
 /// stick it runs from.
-fn image(name: &str, what: &str) -> bool {
-    let at = &format!("/usr/lib/{name}"); let own = format!("/data/system/{name}.img"); let _ = fs::create_dir_all(at);
-    let img = if Path::new(&own).exists() { own } else if fs::read_dir("/run/medium/boot").is_ok() { format!("/run/medium/boot/{name}.img") } else {
+pub fn image(name: &str, what: &str) -> bool {
+    let at = &format!("/usr/lib/{name}"); let _ = fs::create_dir_all(at);
+    let img = if let Some(own) = crate::update::image(name) { own } else if fs::read_dir("/run/medium/boot").is_ok() { format!("/run/medium/boot/{name}.img") } else {
         // the medium can take a few seconds to appear
         let t = Instant::now(); let m = loop { if let Some(m) = live_medium() { break m.0; } if t.elapsed() > Duration::from_secs(10) { log(&format!("{what} not found: no install medium")); return false; } std::thread::sleep(Duration::from_millis(250)); };
         if !mnt(&m, "/run/medium", "iso9660", libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV, "") { log(&format!("{what} not found: the medium could not be read")); return false; } format!("/run/medium/boot/{name}.img")
@@ -226,15 +231,17 @@ fn image(name: &str, what: &str) -> bool {
 fn tools() {
     if !image("devtools", "The developer tools were") { return; } let _ = fs::create_dir_all("/linux");
     let up = if Path::new("/data/.meridian").exists() { "/data" } else { let d = "/run/linux"; let _ = fs::create_dir_all(d); if !mnt("tmpfs", d, "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "size=60%,mode=755") { return log("There is no room for the developer tools"); } d };
-    for d in ["linux", ".linux-work"] { let _ = fs::create_dir_all(format!("{up}/{d}")); }
-    if !mnt("linux", "/linux", "overlay", libc::MS_NOSUID | libc::MS_NODEV, &format!("lowerdir=/usr/lib/devtools,upperdir={up}/linux,workdir={up}/.linux-work")) { return log(&format!("The developer tools could not be opened: {}", std::io::Error::last_os_error())); }
+    let (over, work) = layer(up); for d in [&over, &work] { let _ = fs::create_dir_all(d); }
+    if !mnt("linux", "/linux", "overlay", libc::MS_NOSUID | libc::MS_NODEV, &format!("lowerdir=/usr/lib/devtools,upperdir={over},workdir={work}")) { return log(&format!("The developer tools could not be opened: {}", std::io::Error::last_os_error())); }
+    // newer AI tools than the ones in the image, from an update
+    if let Some(p) = crate::update::ai_tools() { for at in ["/usr/lib/devtools/opt/ai", "/linux/opt/ai"] { mnt(&p, at, "", libc::MS_BIND, ""); } }
     // scripts name the program that runs them by its full path, such as /bin/bash or /usr/bin/python3
     for n in fs::read_dir("/linux/.commands").into_iter().flatten().flatten() { for d in ["/usr/bin", "/bin"] { let to = Path::new(d).join(n.file_name()); if !to.exists() { let _ = fs::remove_file(&to); let _ = std::os::unix::fs::symlink(n.path(), to); } } }
     // programs expect every computer to have its own number
     if fs::read_to_string("/linux/etc/machine-id").is_ok_and(|s| s.trim().is_empty()) { let _ = fs::write("/linux/etc/machine-id", fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap_or_default().replace('-', "")); }
 }
 fn agents() {
-    image("openclaw", "OpenClaw was"); tools();
+    image("openclaw", "OpenClaw was"); image("voice", "Speech recognition was"); tools();
     let d = "/data/agents"; let _ = fs::create_dir_all(d); chown(d, UID); let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o700));
     loop {
         let out = fs::OpenOptions::new().create(true).append(true).open("/run/log/agents.log").map(Stdio::from).unwrap_or(Stdio::null());
@@ -268,10 +275,12 @@ pub fn manager() -> ! {
     let _ = fs::write("/proc/sys/kernel/hostname", host.trim());
     let _ = fs::write("/proc/sys/kernel/printk", "3 4 1 3");
     let _ = Command::new("/bin/busybox").args(["ip", "link", "set", "lo", "up"]).status();
+    crate::drivers::open(); crate::drivers::graphics();
     quiet_console();
     fix_perms();
     std::thread::spawn(hotplug);
     network();
+    std::thread::spawn(|| { crate::drivers::rest(); fix_perms(); network(); crate::services::start(); });
     if cmdline("meridian.debug") {
         std::thread::spawn(|| loop {
             let Ok(t) = fs::OpenOptions::new().read(true).write(true).open("/dev/ttyS0") else { return };
@@ -281,6 +290,7 @@ pub fn manager() -> ! {
     }
     std::thread::spawn(session);
     std::thread::spawn(agents);
+    if crate::update::installed() { std::thread::spawn(crate::update::watch); std::thread::spawn(crate::snaps::daily); }
     // Linux apps have their own root folder but share /run, so this is how an outside agent there reaches `meridian mcp`
     if fs::write("/run/meridian", "").is_ok() { mnt("/usr/bin/meridian", "/run/meridian", "", libc::MS_BIND, ""); }
     let _ = fs::remove_file("/run/init.sock");
@@ -325,20 +335,27 @@ fn set_password(new: &str) -> Result<(), String> {
 }
 
 static JOB: Mutex<(u32, String, bool)> = Mutex::new((0, String::new(), false)); // percent, message, running
-fn job(p: u32, m: &str) { let mut j = JOB.lock().unwrap(); j.0 = p; j.1 = m.into(); }
+pub fn job(p: u32, m: &str) { let mut j = JOB.lock().unwrap(); j.0 = p; j.1 = m.into(); }
 fn start_job(f: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, String> {
     { let mut j = JOB.lock().unwrap(); if j.2 { return Err("Another task is still running.".into()); } *j = (0, "Starting".into(), true); }
     std::thread::spawn(move || { let r = f(); let mut j = JOB.lock().unwrap(); match r { Ok(m) => { j.0 = 100; j.1 = m } Err(e) => { log(&e); j.0 = 101; j.1 = e } } j.2 = false; });
     Ok(String::new())
 }
 
+/// The desktop reported that it is up. If it still runs a little later, this version of the system is good.
+fn settled() { static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| { std::thread::spawn(|| loop { let n = SESSIONS.load(Relaxed); std::thread::sleep(Duration::from_secs(20)); if SESSIONS.load(Relaxed) == n { crate::update::confirm(); return; } }); }); }
 fn request(cmd: &str, arg: &str) -> Result<String, String> {
     let sig = |s| { unsafe { libc::kill(1, s); } Ok(String::new()) };
     match cmd {
         "poweroff" => sig(libc::SIGUSR2),
         "reboot" => sig(libc::SIGTERM),
+        "sleep" => crate::services::sleep(),
+        "wifi" => crate::services::wifi_call(arg.trim_end_matches('\n')),
+        "bluetooth" => crate::services::blue_call(arg.trim()),
+        "sound" => crate::services::sound_call(arg.trim()),
+        "mic" => crate::services::mic(arg.trim()),
         "auth" => if check(arg) { Ok(String::new()) } else { Err("That password is not right.".into()) },
-        "ready" => { log(&format!("desktop ready: {}", arg.chars().filter(|c| !c.is_control()).take(300).collect::<String>())); Ok(String::new()) }
+        "ready" => { settled(); log(&format!("desktop ready: {}", arg.chars().filter(|c| !c.is_control()).take(300).collect::<String>())); Ok(String::new()) }
         "haspw" => Ok(if stored().is_some() { "yes" } else { "no" }.into()),
         "passwd" => { let (o, n) = arg.split_once('\n').ok_or("Bad request.")?; if !check(o) { return Err("The current password is not right.".into()); } set_password(n).map(|_| String::new()) }
         "hostname" => {
@@ -351,13 +368,22 @@ fn request(cmd: &str, arg: &str) -> Result<String, String> {
         "agentkey" => { let (n, k) = arg.trim_end_matches('\n').split_once(' ').unwrap_or((arg.trim(), "")); set_agent_key(n, k.trim()).map(|_| String::new()) }
         "agents" if arg == "restart" => { match AGENTS.lock().unwrap().as_ref() { Some((_, p)) => { unsafe { libc::kill(*p as i32, libc::SIGKILL); } Ok(String::new()) } None => Ok(String::new()) } }
         "disks" => Ok(disks()),
+        "update" => match arg.trim() { "" | "status" => Ok(crate::update::status()), "check" => start_job(|| { job(20, "Asking for new versions"); crate::update::check().map(|_| "Done".into()) }), "get" => start_job(crate::update::apply), "previous" => crate::update::previous().map(|_| String::new()), _ => Err("Unknown request.".into()) },
+        "snap" => {
+            let (op, a) = arg.trim().split_once(' ').unwrap_or((arg.trim(), "")); use crate::snaps::*;
+            match op {
+                "list" => Ok(list().iter().map(|s| format!("{}\t{}\t{}\t{}\n", s.id, s.time, s.kind, s.label)).collect::<String>() + &{ let (f, t) = room(); format!("room\t{f}\t{t}\t{}", if there() { "yes" } else { "no" }) }),
+                "make" => make("own", if a.trim().is_empty() { "Made by you" } else { a.trim() }), "agent" => make("agent", &format!("Before keeping what {} did", if a.trim().is_empty() { "an agent" } else { a.trim() })),
+                "remove" => remove(a.trim()).map(|_| String::new()), "back" => { let (id, w) = a.trim().split_once(' ').ok_or("Choose what should go back.")?; plan(id, w).map(|_| String::new()) } _ => Err("Unknown request.".into())
+            }
+        }
         "job" => { let j = JOB.lock().unwrap(); Ok(format!("{} {}", j.0, j.1)) }
-        "install" => { let d = arg.trim().to_string(); start_job(move || install(&d)) }
+        "install" => { let (d, keep) = arg.trim().split_once(' ').unwrap_or((arg.trim(), "")); let (d, keep) = (d.to_string(), keep == "keep"); start_job(move || install(&d, keep)) }
         "pkg" => {
             let w: Vec<String> = arg.split_whitespace().map(String::from).collect();
             if w.len() < 2 || !["add", "del"].contains(&w[0].as_str()) || !w[1..].iter().all(|p| p.starts_with(|c: char| c.is_ascii_alphanumeric()) && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c))) { return Err("Unknown package request.".into()); }
             start_job(move || {
-                job(10, "Working");
+                job(10, "Working"); let _ = crate::snaps::make("programs", &format!("Before {} {}", if w[0] == "add" { "adding" } else { "removing" }, w[1..].join(", ")));
                 let a: Vec<&str> = w.iter().map(|s| s.as_str()).collect();
                 run("/usr/bin/pkg", &a).map(|_| "Done".into())
             })
@@ -368,7 +394,7 @@ fn request(cmd: &str, arg: &str) -> Result<String, String> {
 
 // ---- installer ----
 
-fn sys(d: &str, f: &str) -> String { fs::read_to_string(format!("/sys/class/block/{d}/{f}")).unwrap_or_default().trim().into() }
+pub fn sys(d: &str, f: &str) -> String { fs::read_to_string(format!("/sys/class/block/{d}/{f}")).unwrap_or_default().trim().into() }
 /// The disk holding the live medium, so it is never offered as an install target.
 fn live_medium() -> Option<(String, String)> {
     use std::os::unix::fs::FileExt;
@@ -387,22 +413,26 @@ fn targets() -> Vec<(String, u64, String)> {
     block_devs().into_iter().filter(|d| sys(d, "partition").is_empty() && !["loop", "ram", "sr", "fd", "zram", "dm", "md"].iter().any(|p| d.starts_with(p)) && Some(d) != live.as_ref() && sys(d, "ro") != "1")
         .map(|d| { let s = sys(&d, "size").parse::<u64>().unwrap_or(0) * 512; let m = sys(&d, "device/model"); (d, s, m) }).filter(|d| d.1 >= 8 << 30).collect()
 }
-fn disks() -> String { targets().iter().map(|(d, s, m)| format!("{d}\t{s}\t{m}\n")).collect() }
+fn part(disk: &str, n: u32) -> String { if disk.ends_with(|c: char| c.is_ascii_digit()) { format!("/dev/{disk}p{n}") } else { format!("/dev/{disk}{n}") } }
+fn disks() -> String { targets().iter().map(|(d, s, m)| format!("{d}\t{s}\t{m}\t{}\n", data_volume(&part(d, 3)).unwrap_or(""))).collect() }
+/// Programs from the hardware image run with that image as their root.
+pub fn hw(cmd: &str, args: &[&str]) -> Result<String, String> { run("/bin/busybox", &[&["chroot", "/usr/lib/hardware", cmd], args].concat()).map_err(|e| e.replacen("busybox", cmd, 1)) }
 
-fn install(disk: &str) -> Result<String, String> {
+/// Puts Meridian on a disk. With `keep`, the disk already has it, and only the system is replaced.
+fn install(disk: &str, keep: bool) -> Result<String, String> {
     use std::io::{Seek, SeekFrom};
     let (_, size, _) = targets().into_iter().find(|t| t.0 == disk).ok_or("That disk is not available.")?;
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
     if mounts.lines().any(|l| l.starts_with(&format!("/dev/{disk}"))) { return Err("That disk is in use.".into()); }
     let (iso, _) = live_medium().ok_or("The install medium was not found. Keep the USB stick or disc connected.")?;
-    let e = |e: std::io::Error| e.to_string();
+    let e = |e: std::io::Error| e.to_string(); let p = |n: u32| part(disk, n); let old = data_volume(&p(3)); if keep && old.is_none() { return Err("There is no Meridian on that disk.".into()); }
     job(5, "Reading the install medium");
     if !mnt(&iso, "/run/live", "iso9660", libc::MS_RDONLY, "") { return Err("The install medium could not be read.".into()); }
     let undo = |r: Result<String, String>| { for m in ["/run/target/esp", "/run/target/data", "/run/live"] { unsafe { libc::umount(c(m).as_ptr()); } } r };
     let go = || -> Result<String, String> {
         let boot = fs::read("/run/live/boot/install/boot.img").map_err(e)?;
         let mut core = fs::read("/run/live/boot/install/core.img").map_err(e)?;
-        job(10, "Partitioning the disk");
+        job(10, if keep { "Replacing the boot loader" } else { "Partitioning the disk" });
         let mut f = fs::OpenOptions::new().read(true).write(true).open(format!("/dev/{disk}")).map_err(e)?;
         let sectors = size / 512;
         let (mbr, primary, backup) = gpt(sectors, &boot);
@@ -411,33 +441,35 @@ fn install(disk: &str) -> Result<String, String> {
         if core.len() > 2048 * 512 || core.len() < 1024 { return Err("The boot loader image is not usable.".into()); }
         let rest = (core.len() / 512 - 1) as u16;
         core[0x1f4..0x1fc].copy_from_slice(&2049u64.to_le_bytes()); core[0x1fc..0x1fe].copy_from_slice(&rest.to_le_bytes()); core[0x1fe..0x200].copy_from_slice(&0x820u16.to_le_bytes());
-        f.write_all(&mbr).and_then(|_| f.write_all(&primary)).map_err(e)?;
-        f.seek(SeekFrom::Start((sectors - 33) * 512)).and_then(|_| f.write_all(&backup)).map_err(e)?;
+        if !keep { f.write_all(&mbr).and_then(|_| f.write_all(&primary)).map_err(e)?; f.seek(SeekFrom::Start((sectors - 33) * 512)).and_then(|_| f.write_all(&backup)).map_err(e)?; }
         f.seek(SeekFrom::Start(2048 * 512)).and_then(|_| f.write_all(&core)).map_err(e)?;
         f.sync_all().map_err(e)?;
-        if unsafe { libc::ioctl(f.as_raw_fd(), 0x125F as _) } != 0 { return Err("The disk is busy. Restart and try again.".into()); }
+        if !keep && unsafe { libc::ioctl(f.as_raw_fd(), 0x125F as _) } != 0 { return Err("The disk is busy. Restart and try again.".into()); }
         drop(f);
-        let p = |n: u32| if disk.ends_with(|c: char| c.is_ascii_digit()) { format!("/dev/{disk}p{n}") } else { format!("/dev/{disk}{n}") };
         let t = Instant::now(); while !Path::new(&p(3)).exists() { if t.elapsed() > Duration::from_secs(10) { return Err("The new partitions did not appear.".into()); } std::thread::sleep(Duration::from_millis(100)); }
-        job(20, "Formatting");
-        run("/bin/busybox", &["mkfs.vfat", "-n", "MERIDIANESP", &p(2)])?;
-        run("/sbin/mke2fs", &["-q", "-F", "-t", "ext4", "-L", LABEL, &p(3)])?;
-        if !mnt(&p(2), "/run/target/esp", "vfat", 0, "") || !mnt(&p(3), "/run/target/data", "ext4", 0, "") { return Err("The new volumes could not be opened.".into()); }
-        for d in ["EFI/BOOT", "meridian"] { fs::create_dir_all(format!("/run/target/esp/{d}")).map_err(e)?; }
-        for (i, (a, b)) in [("install/BOOTX64.EFI", "EFI/BOOT/BOOTX64.EFI"), ("install/grub.cfg", "meridian/grub.cfg"), ("vmlinuz", "meridian/vmlinuz"), ("system.img", "meridian/system.img")].iter().enumerate() {
-            job(35 + i as u32 * 12, "Copying the system");
-            fs::copy(format!("/run/live/boot/{a}"), format!("/run/target/esp/{b}")).map_err(e)?;
+        if !keep { job(15, "Formatting"); run("/bin/busybox", &["mkfs.vfat", "-n", "MERIDIANESP", &p(2)])?; hw("mkfs.btrfs", &["-q", "-f", "-L", LABEL, &p(3)])?; }
+        let kind = if keep { old.unwrap() } else { "btrfs" }; let d = "/run/target/data";
+        if !mnt(&p(2), "/run/target/esp", "vfat", 0, "") || !open_data(&p(3), kind, d) { return Err("The volumes on the disk could not be opened.".into()); }
+        if !keep { for x in ["home", "etc", "linux", "agents"] { crate::snaps::create(&format!("{d}/{x}"))?; } }
+        let m = "/run/target/esp/meridian"; for x in ["EFI/BOOT", "meridian"] { fs::create_dir_all(format!("/run/target/esp/{x}")).map_err(e)?; }
+        // the images come first: until the boot volume is changed, an older system on this disk still starts
+        let list = fs::read_to_string("/etc/meridian/images").unwrap_or_default(); fs::create_dir_all(format!("{d}/system")).map_err(e)?;
+        for (n, pc, say) in [("drivers", 20, "Copying the drivers"), ("hardware", 24, "Copying the drivers"), ("openclaw", 36, "Copying OpenClaw"), ("voice", 42, "Copying speech recognition"), ("devtools", 46, "Copying the developer tools. This takes a few minutes.")] {
+            let img = format!("/run/live/boot/{n}.img"); if !Path::new(&img).exists() { continue; } let Some(h) = list.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix(' ')) else { continue }; let to = format!("{d}/system/{n}-{h}.img");
+            job(pc, say); if !Path::new(&to).exists() { let _ = fs::remove_file(format!("{to}.new")); fs::copy(&img, format!("{to}.new")).and_then(|_| fs::rename(format!("{to}.new"), &to)).map_err(e)?; } let _ = fs::remove_file(format!("{d}/system/{n}.img"));
         }
-        let d = "/run/target/data";
-        for (n, pc, say) in [("openclaw", 70, "Copying OpenClaw"), ("devtools", 74, "Copying the developer tools. This takes a few minutes.")] { let img = format!("/run/live/boot/{n}.img"); job(pc, say); if Path::new(&img).exists() { fs::create_dir_all(format!("{d}/system")).and_then(|_| fs::copy(img, format!("{d}/system/{n}.img"))).map_err(e)?; } }
-        job(88, "Copying your files and settings");
-        for x in ["home", "etc", "linux"] { fs::create_dir_all(format!("{d}/{x}")).map_err(e)?; }
-        run("/bin/busybox", &["cp", "-a", "/home/user", &format!("{d}/home/")])?;
-        // what was added with `pkg` while running from the disc
-        if Path::new("/run/linux/linux").exists() { run("/bin/busybox", &["cp", "-a", "/run/linux/linux", &format!("{d}/")])?; layers(Path::new("/run/linux/linux"), Path::new(&format!("{d}/linux")), 0); }
-        for x in ["password", "hostname", "agent-keys"] { if Path::new(&format!("/etc/meridian/{x}")).exists() { run("/bin/busybox", &["cp", "-a", &format!("/etc/meridian/{x}"), &format!("{d}/etc/{x}")])?; } }
-        if Path::new("/data/agents").exists() { run("/bin/busybox", &["cp", "-a", "/data/agents", &format!("{d}/")])?; marks(Path::new("/data/agents"), Path::new(&format!("{d}/agents")), 0); }
-        fs::write(format!("{d}/.meridian"), "1\n").map_err(e)?;
+        job(82, "Copying the system"); for x in ["a", "b", "vmlinuz", "system.img", "grubenv"] { let q = format!("{m}/{x}"); let _ = fs::remove_file(&q).or_else(|_| fs::remove_dir_all(&q)); } fs::create_dir_all(format!("{m}/a")).map_err(e)?;
+        for (a, b) in [("install/BOOTX64.EFI", "EFI/BOOT/BOOTX64.EFI"), ("vmlinuz", "meridian/a/vmlinuz"), ("system.img", "meridian/a/system.img"), ("install/grub.cfg", "meridian/grub.cfg")] { fs::copy(format!("/run/live/boot/{a}"), format!("/run/target/esp/{b}")).map_err(e)?; }
+        fs::write(format!("{m}/has-{}", env!("CARGO_PKG_VERSION")), "").and_then(|_| fs::write(format!("{m}/a/version"), env!("CARGO_PKG_VERSION"))).and_then(|_| fs::write(format!("{m}/a/images"), &list)).map_err(e)?; crate::update::write_env(&format!("{m}/grubenv"), &[("slot", "a"), ("try", "")])?;
+        if !keep {
+            job(88, "Copying your files and settings"); let up = layer(d).0; fs::create_dir_all(&up).map_err(e)?;
+            run("/bin/busybox", &["cp", "-a", "/home/user", &format!("{d}/home/")])?;
+            // what was added with `pkg` while running from the disc
+            if Path::new("/run/linux/linux").exists() { run("/bin/busybox", &["cp", "-a", "/run/linux/linux/.", &up])?; layers(Path::new("/run/linux/linux"), Path::new(&up), 0); }
+            for x in ["password", "hostname", "agent-keys", "wifi", "bluetooth"] { if Path::new(&format!("/etc/meridian/{x}")).exists() { run("/bin/busybox", &["cp", "-a", &format!("/etc/meridian/{x}"), &format!("{d}/etc/")])?; } }
+            if Path::new("/data/agents").exists() { run("/bin/busybox", &["cp", "-a", "/data/agents/.", &format!("{d}/agents/")])?; marks(Path::new("/data/agents"), Path::new(&format!("{d}/agents")), 0); chown(&format!("{d}/agents"), UID); let _ = fs::set_permissions(format!("{d}/agents"), fs::Permissions::from_mode(0o700)); }
+        }
+        let _ = fs::remove_file(format!("{d}/etc/update-pending")); fs::write(format!("{d}/.meridian"), "2\n").map_err(e)?;
         job(95, "Finishing");
         unsafe { libc::sync(); }
         Ok("Meridian is installed.".into())

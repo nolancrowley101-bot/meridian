@@ -24,7 +24,7 @@ const MOST: usize = 64; const MOST_EACH: usize = 16; const MOST_PHONES: usize = 
 /// Letters that cannot be mistaken for one another. Sixteen of them are 80 random bits.
 const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-struct Phone { id: String, key: [u8; 32], name: String, added: i64, seen: i64 }
+struct Phone { id: String, key: [u8; 32], name: String, added: i64, seen: i64, push: J }
 struct Pair { code: [u8; 10], until: Instant }
 #[derive(Default)]
 struct Web { phones: Vec<Phone>, pair: Option<Pair>, epoch: [u8; 8], used: HashSet<[u8; 12]>, mode: String, port: u16, err: String, url: String, tunnel: &'static str, tunnel_err: String, open: Vec<(usize, IpAddr, TcpStream)> }
@@ -49,10 +49,10 @@ fn letters(c: &[u8; 10]) -> String { let mut o = String::new(); for h in c.chunk
 fn file() -> String { format!("{}/phones.json", service::root()) }
 fn load(w: &mut Web) {
     let j = J::parse(&std::fs::read_to_string(file()).unwrap_or_default()).unwrap_or_default();
-    w.phones = j["phones"].arr().iter().filter_map(|p| Some(Phone { id: p["id"].str().into(), key: crate::json::unbase64(p["key"].str()).try_into().ok()?, name: p["name"].str().into(), added: p["added"].int(), seen: p["seen"].int() })).collect();
+    w.phones = j["phones"].arr().iter().filter_map(|p| Some(Phone { id: p["id"].str().into(), key: crate::json::unbase64(p["key"].str()).try_into().ok()?, name: p["name"].str().into(), added: p["added"].int(), seen: p["seen"].int(), push: p["push"].clone() })).collect();
 }
 fn save(w: &Web) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt; let j = jo! {"phones": w.phones.iter().map(|p| jo! {"id": &p.id, "key": base64(&p.key), "name": &p.name, "added": p.added, "seen": p.seen}).collect::<Vec<J>>()}; let f = file();
+    use std::os::unix::fs::OpenOptionsExt; let j = jo! {"phones": w.phones.iter().map(|p| jo! {"id": &p.id, "key": base64(&p.key), "name": &p.name, "added": p.added, "seen": p.seen, "push": &p.push}).collect::<Vec<J>>()}; let f = file();
     let _ = std::fs::remove_file(format!("{f}.new")); std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(format!("{f}.new")).and_then(|mut o| o.write_all(j.to_string().as_bytes())).and_then(|_| std::fs::rename(format!("{f}.new"), &f)).map_err(|e| format!("The phone could not be saved: {e}"))
 }
 /// A picture of the screen is about to leave: a code that is showing on it must not be worth anything.
@@ -67,11 +67,18 @@ pub fn local(q: &J) -> Result<J, String> {
             // the code lives for as long as it is being shown
             if q["pair"].on() && w.mode != "off" && w.phones.len() < MOST_PHONES { match &mut w.pair { Some(p) => p.until = Instant::now() + Duration::from_secs(6), None => w.pair = Some(Pair { code: rnd(), until: Instant::now() + Duration::from_secs(6) }) } } else if !q["pair"].is_null() { w.pair = None; }
             let lan: Vec<J> = here().iter().map(|a| J::from(format!("http://{a}:{}", w.port))).collect();
-            Ok(jo! {"mode": &w.mode, "port": w.port as u32, "trouble": &w.err, "lan": lan, "url": &w.url, "tunnel": w.tunnel, "tunnel_error": &w.tunnel_err, "behind": behind(), "full": w.phones.len() >= MOST_PHONES, "code": w.pair.as_ref().map_or(String::new(), |p| letters(&p.code)), "phones": w.phones.iter().map(|p| jo! {"id": &p.id, "name": &p.name, "added": p.added, "seen": p.seen}).collect::<Vec<J>>()})
+            Ok(jo! {"mode": &w.mode, "port": w.port as u32, "trouble": &w.err, "lan": lan, "url": &w.url, "tunnel": w.tunnel, "tunnel_error": &w.tunnel_err, "behind": behind(), "full": w.phones.len() >= MOST_PHONES, "code": w.pair.as_ref().map_or(String::new(), |p| letters(&p.code)), "phones": w.phones.iter().map(|p| jo! {"id": &p.id, "name": &p.name, "added": p.added, "seen": p.seen, "push": !p.push.is_null()}).collect::<Vec<J>>()})
         }
         "web_remove" => { let n = w.phones.len(); w.phones.retain(|p| p.id != q["id"].str()); if w.phones.len() == n { return Err("That phone is not in the list.".into()); } save(&w)?; Ok(jo! {"ok": true}) }
+        "web_send" => { drop(w); let n = super::remote::offer(q["paths"].arr())?; let k = web().phones.len(); std::thread::spawn(move || tell(&jo! {"title": "A file from your computer", "body": n, "to": "/files", "tag": "files"})); Ok(jo! {"phones": k as i64}) }
         _ => Err("Unknown request.".into()),
     }
+}
+/// Send a notification to every phone that wants them. It carries the address the website has now, so that a tap still
+/// finds this computer when that address has changed since.
+fn tell(m: &J) {
+    let (l, u) = { let w = web(); (w.phones.iter().filter(|p| !p.push.is_null()).map(|p| (p.id.clone(), p.push.clone())).collect::<Vec<_>>(), w.url.clone()) }; let mut m = m.clone(); m.set("url", u);
+    for (id, s) in l { match super::remote::push(&s, &m) { Ok(true) => {} Ok(false) => { let mut w = web(); if let Some(p) = w.phones.iter_mut().find(|p| p.id == id && p.push == s) { p.push = J::Null; let _ = save(&w); } } Err(e) => eprintln!("notification: {e}") } }
 }
 /// This computer's addresses in its own network.
 fn here() -> Vec<std::net::Ipv4Addr> {
@@ -84,7 +91,7 @@ fn behind() -> bool { std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").is
 
 /// Follow the settings: open, close or move the website when the user changes them.
 pub fn run() {
-    { let mut w = web(); w.epoch = rnd(); w.mode = "off".into(); load(&mut w); } let mut on: Option<(Arc<AtomicBool>, u16)> = None; let mut tun: Option<Tunnel> = None;
+    { let mut w = web(); w.epoch = rnd(); w.mode = "off".into(); load(&mut w); } std::thread::spawn(|| super::remote::watch(tell)); let mut on: Option<(Arc<AtomicBool>, u16)> = None; let mut tun: Option<Tunnel> = None;
     loop {
         let c = Config::load(); let mode = match c.get("web") { m @ ("lan" | "everywhere") => m, _ => "off" }.to_string(); let port = (c.num("web.port") as u16).max(1024);
         if on.as_ref().is_some_and(|o| mode == "off" || o.1 != port) { let (f, _) = on.take().unwrap(); f.store(true, Relaxed); tun = None; let mut w = web(); w.pair = None; for (_, _, s) in w.open.drain(..) { let _ = s.shutdown(Shutdown::Both); } drop(w); std::thread::sleep(Duration::from_millis(300)); }
@@ -114,7 +121,7 @@ fn talk(mut s: TcpStream, stop: &AtomicBool) -> std::io::Result<()> {
         let head = String::from_utf8_lossy(&b[..at]).into_owned(); b.drain(..at + 4); let mut l = head.split("\r\n"); let mut f = l.next().unwrap_or("").split(' '); let (method, path) = (f.next().unwrap_or(""), f.next().unwrap_or("")); let path = path.split('?').next().unwrap_or("");
         let hd = |k: &str| head.split("\r\n").skip(1).find_map(|l| { let (n, v) = l.split_once(':')?; n.eq_ignore_ascii_case(k).then(|| v.trim()) }); let last = hd("connection").is_some_and(|v| v.eq_ignore_ascii_case("close")); if stop.load(Relaxed) { return Ok(()); }
         match (method, path) {
-            ("GET" | "HEAD", p) => { let (ty, x): (&str, &[u8]) = match p { "/" => ("text/html; charset=utf-8", include_bytes!("web/index.html")), "/app.css" => ("text/css; charset=utf-8", include_bytes!("web/app.css")), "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("web/app.js")), "/icon.png" => ("image/png", badge()), _ => ("", b"") }; reply(&mut s, if ty.is_empty() { "404 Not Found" } else { "200 OK" }, if ty.is_empty() { "text/plain" } else { ty }, x, method == "HEAD")?; if hd("content-length").is_some_and(|l| l != "0") { return Ok(()); } }
+            ("GET" | "HEAD", p) => { let (ty, x): (&str, &[u8]) = match p { "/" => ("text/html; charset=utf-8", include_bytes!("web/index.html")), "/app.css" => ("text/css; charset=utf-8", include_bytes!("web/app.css")), "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("web/app.js")), "/sw.js" => ("text/javascript; charset=utf-8", include_bytes!("web/sw.js")), "/app.webmanifest" => ("application/manifest+json", include_bytes!("web/app.webmanifest")), "/icon.png" => ("image/png", badge(0)), "/icon-192.png" => ("image/png", badge(1)), "/icon-512.png" => ("image/png", badge(2)), _ => ("", b"") }; reply(&mut s, if ty.is_empty() { "404 Not Found" } else { "200 OK" }, if ty.is_empty() { "text/plain" } else { ty }, x, method == "HEAD")?; if hd("content-length").is_some_and(|l| l != "0") { return Ok(()); } }
             ("POST", p @ ("/api" | "/pair")) => {
                 let Some(n) = hd("content-length").and_then(|n| n.parse::<usize>().ok()).filter(|n| (29..=if p == "/api" { BODY } else { 2000 }).contains(n)) else { return reply(&mut s, "400 Bad Request", "text/plain", b"", false) };
                 // who it is comes first, so that strangers cannot make this computer take in megabytes
@@ -128,10 +135,10 @@ fn talk(mut s: TcpStream, stop: &AtomicBool) -> std::io::Result<()> {
     }
 }
 fn reply(s: &mut TcpStream, st: &str, ty: &str, b: &[u8], head: bool) -> std::io::Result<()> {
-    let h = format!("HTTP/1.1 {st}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nX-Robots-Tag: noindex\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\r\n", b.len());
+    let h = format!("HTTP/1.1 {st}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nX-Robots-Tag: noindex\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\r\n", b.len());
     let mut o = h.into_bytes(); if !head { o.extend(b); } s.write_all(&o)
 }
-fn badge() -> &'static [u8] { static B: OnceLock<Vec<u8>> = OnceLock::new(); B.get_or_init(|| { let mut c = crate::gfx::Canvas::new(180, 180, 1.0); c.clear(crate::gfx::rgb(0x14161c)); crate::gfx::icons::app_icon_in(&mut c, 0, "agents", crate::gfx::rect(8.0, 8.0, 164.0, 164.0)); crate::gfx::image::encode_png(180, 180, &c.px) }) }
+fn badge(i: usize) -> &'static [u8] { static B: [OnceLock<Vec<u8>>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()]; B[i].get_or_init(|| { let n = [180, 192, 512][i]; let k = n as f32; let mut c = crate::gfx::Canvas::new(n, n, 1.0); c.clear(crate::gfx::rgb(0x14161c)); crate::gfx::icons::app_icon_in(&mut c, 0, "agents", crate::gfx::rect(k * 0.045, k * 0.045, k * 0.91, k * 0.91)); crate::gfx::image::encode_png(n, n, &c.px) }) }
 
 type Bad = (&'static str, String);
 /// A phone that has read the code from the screen gets its own key.
@@ -139,7 +146,7 @@ fn pair(b: &[u8]) -> Result<Vec<u8>, Bad> {
     let mut w = web(); if b[..8] != w.epoch { return Err(("409 Conflict", hex(&w.epoch))); } let no = || ("403 Forbidden", String::new());
     let k = code_key(&w.pair.as_ref().filter(|p| p.until > Instant::now()).ok_or_else(no)?.code); let mut aad = b"pair".to_vec(); aad.extend(w.epoch); let t = unseal(&k, &aad, &b[8..]).ok_or_else(no)?;
     let j = J::parse(&String::from_utf8_lossy(&t)).map_err(|_| no())?; let name = super::tools::plain(j["name"].str().trim(), 40).replace(['\n', '|'], " "); let name = if name.is_empty() { "Phone".to_string() } else { name }; w.pair = None;
-    let p = Phone { id: hex(&rnd::<8>()), key: rnd(), name: name.clone(), added: now(), seen: now() }; let r = jo! {"id": &p.id, "key": base64(&p.key), "host": host()}; w.phones.push(p); if let Err(e) = save(&w) { w.phones.pop(); eprintln!("{e}"); return Err(("500 Internal Server Error", String::new())); } drop(w);
+    let p = Phone { id: hex(&rnd::<8>()), key: rnd(), name: name.clone(), added: now(), seen: now(), push: J::Null }; let r = jo! {"id": &p.id, "key": base64(&p.key), "host": host()}; w.phones.push(p); if let Err(e) = save(&w) { w.phones.pop(); eprintln!("{e}"); return Err(("500 Internal Server Error", String::new())); } drop(w);
     std::thread::spawn(move || { let _ = crate::client::desktop(&format!("notify A phone was connected|{name} can now control your agents. If that was not you, remove it in Settings under Phone."), ""); });
     let mut aad = b"paired".to_vec(); aad.extend(&b[8..20]); Ok(seal(&k, &aad, r.to_string().as_bytes()))
 }
@@ -156,7 +163,7 @@ fn api(id: &str, key: &[u8; 32], b: &[u8], stop: &AtomicBool) -> Result<Vec<u8>,
 fn ask(id: &str, q: &J, gone: &dyn Fn() -> bool) -> Result<J, String> {
     let op = q["op"].str();
     match op {
-        "hello" => { let _ = service::answer(&jo! {"op": "warm"}); let w = web(); let c = Config::load(); Ok(jo! {"host": host(), "me": w.phones.iter().find(|p| p.id == id).map_or("", |p| p.name.as_str()), "accent": c.get("accent"), "model": super::model::Provider::load(&c).name(), "files": c.get("agent.files"), "url": &w.url, "lan": here().iter().map(|a| J::from(format!("http://{a}:{}", w.port))).collect::<Vec<J>>()}) }
+        "hello" => { let _ = service::answer(&jo! {"op": "warm"}); let w = web(); let c = Config::load(); Ok(jo! {"host": host(), "me": w.phones.iter().find(|p| p.id == id).map_or("", |p| p.name.as_str()), "accent": c.get("accent"), "model": super::model::Provider::load(&c).name(), "files": c.get("agent.files"), "voice": crate::voice::there(), "clip": c.on("phone.clip"), "browse": c.on("phone.files"), "push": w.phones.iter().find(|p| p.id == id).is_some_and(|p| !p.push.is_null()), "pushkey": super::remote::sender_key(), "url": &w.url, "lan": here().iter().map(|a| J::from(format!("http://{a}:{}", w.port))).collect::<Vec<J>>()}) }
         "bye" => { let mut w = web(); w.phones.retain(|p| p.id != id); save(&w)?; Ok(jo! {"ok": true}) }
         "watch" => { let mut j = service::follow(q["id"].str(), q["since"].int().max(0) as u64, gone); if let J::Obj(o) = &mut j { for (k, v) in o.iter_mut() { if k == "items" { if let J::Arr(a) = v { for i in a { let s = i["out"].str(); if s.len() > 4000 { let t = super::work::trim(s, 4000); i.set("out", t); } } } } } } Ok(j) }
         // a phone starts tasks with the rules the user has set on the computer, and may only choose to leave their files out
@@ -164,6 +171,13 @@ fn ask(id: &str, q: &J, gone: &dyn Fn() -> bool) -> Result<J, String> {
         "set" => service::answer(&jo! {"op": "set", "id": q["id"].str(), "seen": q["seen"].on(), "title": q["title"].str()}),
         "screen" => { let mut j = service::answer(q)?; use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); j["image"].str().hash(&mut h); let h = format!("{:x}", h.finish()); if h == q["have"].str() { return Ok(jo! {"same": true}); } j.set("hash", h); Ok(j) }
         "input" => service::answer(&jo! {"op": "input", "id": q["id"].str(), "actions": &q["actions"]}),
+        "push" => {
+            let s = &q["sub"]; let mut w = web(); let p = w.phones.iter_mut().find(|p| p.id == id).ok_or("This phone is not connected.")?;
+            if s.is_null() { p.push = J::Null; } else { if (!super::remote::deliverer(s["endpoint"].str()) && std::env::var("MERIDIAN_PUSH_TEST").is_err()) || super::remote::unb64u(s["p256dh"].str()).len() != 65 || super::remote::unb64u(s["auth"].str()).len() != 16 || s["endpoint"].str().len() > 2000 || !s["at"].str().starts_with("http") { return Err("This browser's notifications are not supported.".into()); } p.push = jo! {"endpoint": s["endpoint"].str(), "p256dh": s["p256dh"].str(), "auth": s["auth"].str(), "at": s["at"].str()}; }
+            let s = p.push.clone(); let u = w.url.clone(); save(&w)?; drop(w); if !s.is_null() { super::remote::push(&s, &jo! {"title": "Notifications are on", "body": "You hear here when an agent needs you or is done.", "to": "/", "tag": "test", "url": u})?; } Ok(jo! {"ok": true})
+        }
+        "files_list" => super::remote::files(q), "get" => super::remote::get(q), "put" => super::remote::put(id, q), "clip_get" | "clip_set" => super::remote::clipboard(q),
+        "hear" => { static ONE: Mutex<()> = Mutex::new(()); let _g = ONE.try_lock().map_err(|_| "The computer is still working on what was said before.")?; Ok(jo! {"text": crate::voice::text(&crate::json::unbase64(q["data"].str()), Config::load().get("voice.lang"))?}) }
         o if MAY.contains(&o) => { let mut q = q.clone(); q.set("about", ""); service::answer(&q) }
         _ => Err("Unknown request.".into()),
     }
@@ -174,19 +188,23 @@ fn ask(id: &str, q: &J, gone: &dyn Fn() -> bool) -> Result<J, String> {
 /// Cloudflare's tunnel program, in a closed room of its own. It connects outwards, so no router has to be set up, and gives
 /// the website an address with a certificate. The address is a new one each time it starts.
 #[derive(Default)]
-struct Tunnel { it: Option<(std::process::Child, Arc<Mutex<Vec<u8>>>)>, port: u16, next: Option<Instant>, fails: u32, since: Option<Instant> }
+struct Tunnel { it: Option<(std::process::Child, Arc<Mutex<Vec<u8>>>)>, own: (String, String), port: u16, next: Option<Instant>, fails: u32, since: Option<Instant> }
 impl Tunnel {
     fn tick(&mut self, port: u16) {
+        // an address of the user's own: a tunnel they made at Cloudflare, which that program joins with its token
+        let own = { let h = Config::load().get("web.host").trim().trim_start_matches("https://").trim_end_matches('/').to_lowercase(); let k = service::key("tunnel"); if h.is_empty() || k.is_empty() || !h.contains('.') || !h.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b)) { Default::default() } else { (h, k) } };
+        if own != self.own { self.own = own; self.end(); self.next = None; self.fails = 0; let mut w = web(); w.url.clear(); w.tunnel = "starting"; w.tunnel_err.clear(); }
         if let Some((c, tail)) = &mut self.it {
             let t = String::from_utf8_lossy(&tail.lock().unwrap()).into_owned(); let dead = c.try_wait().ok().flatten().is_some() || self.port != port; let mut w = web();
-            if let Some(u) = found(&t) { w.url = u; } if !w.url.is_empty() && t.contains("Registered tunnel connection") { w.tunnel = "on"; w.tunnel_err.clear(); self.fails = 0; }
+            if !self.own.0.is_empty() { w.url = format!("https://{}", self.own.0); } else if let Some(u) = found(&t) { w.url = u; } if !w.url.is_empty() && t.contains("Registered tunnel connection") { w.tunnel = "on"; w.tunnel_err.clear(); self.fails = 0; }
             let slow = w.tunnel != "on" && self.since.is_some_and(|s| s.elapsed() > Duration::from_secs(90));
             if dead || slow { w.url.clear(); w.tunnel = "waiting"; w.tunnel_err = why(&t); drop(w); self.end(); self.fails += 1; self.next = Some(Instant::now() + Duration::from_secs([2, 5, 15, 30, 60][(self.fails as usize - 1).min(4)])); } return;
         }
         if self.next.is_some_and(|n| n > Instant::now()) { return; } let bin = super::login::programs().replace("/opt/ai", "/opt/cloudflared/bin"); let mut w = web(); w.url.clear(); w.tunnel = "starting";
         if !std::path::Path::new(&format!("{bin}/cloudflared")).exists() { w.tunnel_err = "The program for the way to the internet is missing from this system.".into(); self.next = Some(Instant::now() + Duration::from_secs(60)); return; } drop(w);
         let mut a = vec!["/bin/cloudflared".to_string()]; a.extend(["tunnel", "--no-autoupdate", "--url", &format!("http://127.0.0.1:{port}"), "--metrics", "127.0.0.1:0"].map(String::from)); if let Ok(s) = std::env::var("MERIDIAN_TUNNEL_SERVICE") { a.extend(["--quick-service".into(), s]); }
-        let j = jo! {"den": "", "tunnel": bin, "quiet": true, "args": a.into_iter().map(J::from).collect::<Vec<J>>(), "env": jo!{"HOME": super::room::HOME, "PATH": "/bin"}}; self.port = port; self.since = Some(Instant::now());
+        if !self.own.0.is_empty() { a = ["/bin/cloudflared", "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "run"].map(String::from).to_vec(); }
+        let j = jo! {"den": "", "tunnel": bin, "quiet": true, "args": a.into_iter().map(J::from).collect::<Vec<J>>(), "env": jo!{"HOME": super::room::HOME, "PATH": "/bin", "TUNNEL_TOKEN": self.own.1.as_str()}}; self.port = port; self.since = Some(Instant::now());
         match super::room::den(&j) { Ok(x) => self.it = Some(x), Err(e) => { web().tunnel_err = e; self.next = Some(Instant::now() + Duration::from_secs(30)); } }
     }
     fn end(&mut self) { if let Some((mut c, _)) = self.it.take() { let _ = c.kill(); let _ = c.wait(); } }
@@ -208,6 +226,6 @@ mod tests {
         let k = code_key(&[7; 10]); let s = seal(&k, b"a", b"hello"); assert_eq!(unseal(&k, b"a", &s).unwrap(), b"hello"); assert!(unseal(&k, b"b", &s).is_none() && unseal(&code_key(&[8; 10]), b"a", &s).is_none() && unseal(&k, b"a", &s[..11]).is_none());
         let mut t = s.clone(); t[14] ^= 1; assert!(unseal(&k, b"a", &t).is_none()); assert_eq!(letters(&[0xff; 10]), "Z".repeat(16)); assert_eq!(letters(&[0, 0, 0, 0, 1, 0, 0, 0, 0, 0]), "0000000100000000");
         assert_eq!(found("INF |  https://some-words-here.trycloudflare.com   |\nPOST https://api.trycloudflare.com/tunnel").as_deref(), Some("https://some-words-here.trycloudflare.com")); assert_eq!(found("https://evil.example/x.trycloudflare.com"), None);
-        for o in ["check", "warm", "openclaw", "keys", "tools", "delete", "web_state", "web_remove", "guest"] { assert!(!MAY.contains(&o), "{o}"); }
+        for o in ["check", "warm", "openclaw", "keys", "tools", "delete", "web_state", "web_remove", "web_send", "guest"] { assert!(!MAY.contains(&o), "{o}"); }
     }
 }

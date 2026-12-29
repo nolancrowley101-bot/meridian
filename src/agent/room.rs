@@ -133,6 +133,12 @@ fn build_tunnel(j: &J) -> Result<(), String> {
     mount("tmpfs", r, "tmpfs", SAFE, "mode=755,size=2m")?; for d in ["/proc", "/sys", "/dev", "/run", "/tmp", "/etc/ssl/certs", "/bin", HOME] { dir(&at(d))?; } bind(&bin, &at("/bin"), true)?;
     for (n, to) in [("resolv", "/etc/resolv.conf"), ("hosts", "/etc/hosts"), ("certs", "/etc/ssl/certs/ca-certificates.crt")] { let f = format!("{hold}/{n}"); if Path::new(&f).exists() { file(&f, &at(to))?; } } basics(r)?; enter_tree(r)
 }
+/// A room with one folder, which nobody can write to, and no network.
+fn build_sealed(j: &J) -> Result<(), String> {
+    mount("", "/", "", libc::MS_REC | libc::MS_PRIVATE, "")?; let r = "/tmp"; let at = |p: &str| format!("{r}{p}"); let hold = "/dev/shm"; mount("tmpfs", hold, "tmpfs", SAFE, "mode=700,size=1m")?; let d = format!("{hold}/it"); dir(&d)?; bind(j["sealed"].str(), &d, true)?;
+    mount("tmpfs", r, "tmpfs", SAFE, "mode=755,size=1m")?; for d in ["/proc", "/sys", "/dev", "/run", "/tmp"] { dir(&at(d))?; }
+    for e in std::fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() { let n = format!("/{}", e.file_name().to_string_lossy()); if e.file_type().is_ok_and(|t| t.is_dir()) && !["/proc", "/sys", "/dev", "/run", "/tmp"].contains(&n.as_str()) { dir(&at(&n))?; bind(&e.path().to_string_lossy(), &at(&n), true)?; } } basics(r)?; enter_tree(r)
+}
 /// Build the room's file tree on a private mount and make it the root.
 fn build(k: &Conf) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -233,7 +239,7 @@ pub fn enter() -> ! {
     match unsafe { libc::fork() } { 0 => {} p if p > 0 => parent(p), _ => die(os("fork")) }
     // process 1 of the room: ends with the service's handle, and collects processes that lost their parent
     unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0); }
-    if let Err(e) = (if !j["tunnel"].is_null() { build_tunnel(&j) } else if den { build_den(&j) } else { build(&k) }).and_then(|_| drop_powers()) { die(e); }
+    if let Err(e) = (if !j["tunnel"].is_null() { build_tunnel(&j) } else if !j["sealed"].is_null() { build_sealed(&j) } else if den { build_den(&j) } else { build(&k) }).and_then(|_| drop_powers()) { die(e); }
     match unsafe { libc::fork() } { 0 => {} p if p > 0 => { if j["quiet"].on() { // the service lets go of its end when OpenClaw should finish
             std::thread::spawn(move || { let mut b = [0u8; 64]; while unsafe { libc::read(0, b.as_mut_ptr() as _, 64) } > 0 {} unsafe { libc::kill(p, libc::SIGTERM); } std::thread::sleep(std::time::Duration::from_secs(8)); std::process::exit(1) }); }
         if den && j["quiet"].on() { let p = "/state/.run"; let _ = std::fs::remove_file(p); if let Ok(l) = std::os::unix::net::UnixListener::bind(p) { let _ = std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o600)); std::thread::spawn(move || guests(l)); } }
@@ -246,6 +252,7 @@ pub fn enter() -> ! {
         if j["quiet"].on() { unsafe { let n = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY); libc::dup2(n, 0); libc::setpgid(0, 0); } } let a: Vec<&str> = j["args"].arr().iter().map(|a| a.str()).collect(); if a.is_empty() { die("Nothing to run.".into()); }
         let e = Command::new(a[0]).args(&a[1..]).env_clear().envs(j["env"].obj().iter().map(|(k, v)| (k.as_str(), v.str()))).current_dir(HOME).exec(); die(format!("{}: {e}", a[0]))
     }
+    if !j["sealed"].is_null() { let a: Vec<&str> = j["args"].arr().iter().map(|a| a.str()).collect(); if a.is_empty() { die("Nothing to run.".into()); } let e = Command::new(a[0]).args(&a[1..]).env_clear().env("LANG", "C.UTF-8").current_dir("/").exec(); die(format!("{}: {e}", a[0])) }
     let cwd = match k.files.as_str() { "home" | "none" | "private" | "" => HOME.to_string(), f => inside(f) };
     for (a, v) in [("HOME", HOME), ("USER", "user"), ("LOGNAME", "user"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "dumb"), ("MERIDIAN_ROOM", "1"), ("NO_COLOR", "1"), ("PAGER", "cat"), ("GIT_PAGER", "cat"), ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/linux/.commands"), ("XDG_RUNTIME_DIR", "/run/user"), ("WAYLAND_DISPLAY", "wayland-0"), ("MERIDIAN_CONFIG", "/run/user/meridian.conf"), ("MERIDIAN_DESCRIBE", "1")] { std::env::set_var(a, v); }
     let _ = std::fs::write("/run/user/meridian.conf", format!("welcomed = true\nanimations = false\nwindow.radius = 8\nscale = 1\n{}", k.theme)); let _ = std::env::set_current_dir(&cwd);

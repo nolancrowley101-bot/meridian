@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod editor;
 pub mod files;
+pub mod hardware;
 pub mod small;
 pub mod settings;
 pub mod phone;

@@ -30,7 +30,7 @@ impl Url {
         for s in p.split('/').skip(1) { match s { "." => {} ".." => { v.pop(); } s => v.push(s) } } if (last == "." || last == "..") && !v.is_empty() { v.push(""); }
         let mut u = self.clone(); u.path = format!("/{}{q}", v.join("/")); Url::parse(&u.to_string())
     }
-    fn authority(&self) -> String { let h = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() }; if self.port == if self.tls { 443 } else { 80 } { h } else { format!("{h}:{}", self.port) } }
+    pub fn authority(&self) -> String { let h = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() }; if self.port == if self.tls { 443 } else { 80 } { h } else { format!("{h}:{}", self.port) } }
 }
 impl std::fmt::Display for Url { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "http{}://{}{}", if self.tls { "s" } else { "" }, self.authority(), self.path) } }
 
@@ -126,6 +126,7 @@ impl Reply {
     /// The whole body as text, up to `max` bytes. What arrived before an error is still returned.
     pub fn text(self, max: usize) -> String { String::from_utf8_lossy(&self.bytes(max)).into_owned() }
     pub fn bytes(mut self, max: usize) -> Vec<u8> { let mut v = vec![]; let _ = (&mut self.body).take(max as u64).read_to_end(&mut v); v }
+    pub fn copy(&mut self, o: &mut impl Write) -> io::Result<()> { io::copy(&mut self.body, o).map(|_| ()) }
     /// Server-sent events: calls `f` with each event's data until it returns false. An error means the stream broke early.
     pub fn events(self, mut f: impl FnMut(&str) -> bool) -> io::Result<()> {
         let mut r = BufReader::new(self.body); let (mut data, mut l) = (String::new(), vec![]);
@@ -138,7 +139,8 @@ impl Reply {
     }
 }
 
-pub fn request(method: &str, url: &Url, headers: &[(&str, String)], body: Option<&str>, o: Opts) -> Result<Reply, String> {
+pub fn request(method: &str, url: &Url, headers: &[(&str, String)], body: Option<&str>, o: Opts) -> Result<Reply, String> { send(method, url, headers, body.map(str::as_bytes), o) }
+pub fn send(method: &str, url: &Url, headers: &[(&str, String)], body: Option<&[u8]>, o: Opts) -> Result<Reply, String> {
     let e = |e: io::Error| if e.to_string() == "stopped" { "stopped".to_string() } else { format!("The connection to {} failed: {e}", url.host) };
     let proxy = if url.host.parse::<IpAddr>().is_ok_and(private) || url.host == "localhost" { None } else { system_proxy().0 }; let mut target = url.path.clone();
     let mut s = match &proxy { Some(p) => { let p = Url::parse(p)?; dial(&p.host, p.port, &Opts::default())? } None => dial(&url.host, url.port, &o)? };
@@ -155,7 +157,7 @@ pub fn request(method: &str, url: &Url, headers: &[(&str, String)], body: Option
     let mut h = format!("{method} {target} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: Meridian\r\n", url.authority());
     for (k, v) in headers { if v.contains(['\r', '\n']) { return Err("A header contains a line break.".into()); } h += &format!("{k}: {v}\r\n"); }
     if let Some(b) = body { h += &format!("Content-Length: {}\r\n", b.len()); } h += "\r\n";
-    w.write_all(h.as_bytes()).and_then(|_| w.write_all(body.unwrap_or("").as_bytes())).and_then(|_| w.flush()).map_err(e)?;
+    w.write_all(h.as_bytes()).and_then(|_| w.write_all(body.unwrap_or(b""))).and_then(|_| w.flush()).map_err(e)?;
     let mut r = BufReader::with_capacity(32768, w);
     loop {
         let mut head = vec![]; loop { let mut l = String::new(); if (&mut r).take(65536).read_line(&mut l).map_err(e)? == 0 { return Err(format!("{} closed the connection without answering.", url.host)); } let l = l.trim_end().to_string(); if l.is_empty() { break; } if head.len() > 200 { return Err("The reply was not understood.".into()); } head.push(l); }

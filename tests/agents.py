@@ -203,7 +203,7 @@ class Phone:
     def seal(s, key, aad, t): n = os.urandom(12); c = s.stream(key, n, 1, t); return n + c + s.tag(key, n, aad, c)
     def open(s, key, aad, b): n, c, g = b[:12], b[12:-16], b[-16:]; assert s.tag(key, n, aad, c) == g, 'the seal is broken'; return s.stream(key, n, 1, c)
     def post(s, path, body, t=30):
-        import http.client; c = http.client.HTTPConnection('127.0.0.1', s.port, timeout=t); c.request('POST', path, body); r = c.getresponse(); b = r.read(); c.close(); return r.status, b
+        import http.client; c = http.client.HTTPConnection('127.0.0.1', s.port, timeout=max(t, 60)); c.request('POST', path, body); r = c.getresponse(); b = r.read(); c.close(); return r.status, b
     def pair(s, code, name='Test phone'):
         n = 0
         for c in code: n = n << 5 | '0123456789ABCDEFGHJKMNPQRSTVWXYZ'.index(c)
@@ -254,7 +254,42 @@ def phone():
     c = socket.create_connection(('127.0.0.1', n)); c.sendall(b'POST /api HTTP/1.1\r\nContent-Length: 13000000\r\n\r\n' + bytes(40)); c.settimeout(3); ok('strangers cannot send much', c.recv(100).startswith(b'HTTP/1.1 401')); c = [socket.create_connection(('127.0.0.1', n)) for _ in range(80)]; time.sleep(0.3); [x.close() for x in c]; time.sleep(0.3); ok('and many of them do not stop it', 'host' in p.ask(op='hello'), b.d.poll())
     w = threading.Thread(target=lambda: got.append(p2.post('/api', p2.body(op='watch', id=id, since=1 << 40)))); got.clear(); p2.epoch = p.epoch; w.start(); time.sleep(0.4); i = b.ask(op='web_state')['phones'][0]['id']; b.ask(op='web_remove', id=i); w.join(4); ok('a removed phone is out at once', got and got[0][0] == 401 and p.ask(op='hello') == {'status': 401}, got)
     p.pair(b.ask(op='web_state', pair=True)['code']); c = socket.create_connection(('127.0.0.1', n)); c.settimeout(3); c.sendall(b'GET / HTTP/1.1\r\n\r\n'); c.recv(65536); time.sleep(0.2); t = time.time(); mode('off', lambda s: s['mode'] == 'off'); shut = c.recv(1) == b''; ok('closes at once, with every connection', shut and not reach() and time.time() - t < 3); b.d.kill(); b.d.wait(); os.remove(f'{b.t}/run/agents.sock'); b.start(); mode('lan', lambda s: s['mode'] == 'lan'); ok('phones are remembered', 'host' in p.ask(op='hello')); b.close()
-G = [phone, work, trouble, key, subscription, chatgpt, limits, alone, permission, control, attack, screen, others, outside, auto, command]
+def remote():
+    import http.client, http.server, base64, wave; from cryptography.hazmat.primitives.asymmetric import ec; from cryptography.hazmat.primitives import hashes, serialization; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature; import hmac, hashlib
+    port = socket.create_server(('127.0.0.1', 0)); n = port.getsockname()[1]; port.close(); got = []; os.environ['MERIDIAN_PUSH_TEST'] = '1'; un = lambda t: base64.urlsafe_b64decode(t + '=' * (-len(t) % 4)); b64 = lambda x: base64.urlsafe_b64encode(x).decode().rstrip('='); code = [201]
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(s): got.append((dict(s.headers), s.rfile.read(int(s.headers['content-length'])))); s.send_response(code[0]); s.send_header('content-length', '0'); s.end_headers()
+        def log_message(*a): pass
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    b = Box.__new__(Box); Box.start_, start = Box.start, Box.start
+    def begin(s): s.env.update(MERIDIAN_PUSH_TEST='1', MERIDIAN_VOICE=os.environ.get('MERIDIAN_VOICE', f'{HERE}/../build/voice')); start(s)
+    b.start = lambda: begin(b); b.__init__(f'web.port = {n}\nweb = lan\n', desk=True); conf = f'{b.h}/.config/meridian.conf'
+    for _ in range(80):
+        if b.ask(op='web_state')['mode'] == 'lan': break
+        time.sleep(0.1)
+    p = Phone(n); p.pair(b.ask(op='web_state', pair=True)['code'])
+    x = os.urandom(5 << 20); e = base64.b64encode; r1 = p.ask(op='put', id='abc', at=0, data=e(x[:3 << 20]).decode()); r2 = p.ask(op='put', id='abc', at=3 << 20, data=e(x[3 << 20:]).decode(), end=True, name='../../.ssh/../holiday.jpg'); f = f'{b.h}/Downloads/holiday.jpg'; ok('a file from the phone arrives whole, in Downloads', r2.get('name') == 'holiday.jpg' and open(f, 'rb').read() == x, (r1, r2)); r = p.ask(op='put', id='abd', at=0, data='aGk=', end=True, name='holiday.jpg'); ok('and replaces nothing', r.get('name') == 'holiday (2).jpg' and open(f, 'rb').read() == x, r); r = p.ask(op='put', id='abe', at=9, data='aGk='); ok('a gap is noticed', 'error' in r, r)
+    r = b.ask(op='web_send', paths=[f]); j = p.ask(op='files_list')['sent']; g = p.ask(op='get', id=j[0]['id'], at=0); g2 = p.ask(op='get', id=j[0]['id'], at=3 << 20); ok('a file sent to the phone can be fetched', base64.b64decode(g['data']) + base64.b64decode(g2['data']) == x, (r, j)); ok('other files cannot', all('error' in p.ask(**q) for q in (dict(op='get', path='Documents/notes.md'), dict(op='files_list', dir=''), dict(op='get', id='nope'))))
+    open(conf, 'a').write('phone.files = true\n'); time.sleep(0.2); j = p.ask(op='files_list', dir=''); g = p.ask(op='get', path='Documents/notes.md', at=0); ok('unless looking through files is allowed', 'Documents' in str(j) and b'milk' in base64.b64decode(g.get('data', '')), (j, g)); os.symlink('/etc', f'{b.h}/way'); ok('hidden files and other places never', all('error' in p.ask(**q) for q in (dict(op='get', path='.ssh/id_ed25519'), dict(op='get', path='../../../../etc/passwd'), dict(op='files_list', dir='way'), dict(op='files_list', dir='.config'))) and '.ssh' not in str(j))
+    r = p.ask(op='clip_set', text='from the phone ✓'); time.sleep(0.3); g = p.ask(op='clip_get'); ok('the clipboard is shared', g.get('text') == 'from the phone ✓', (r, g)); open(conf, 'a').write('phone.clip = false\n'); time.sleep(0.2); ok('until it is switched off', 'error' in p.ask(op='clip_get') and 'error' in p.ask(op='clip_set', text='x'))
+    wav = os.environ.get('SPEECH')
+    if wav: w = wave.open(wav); pcm = w.readframes(w.getnframes()); t = time.time(); r = p.ask(op='hear', data=e(pcm).decode()); ok(f'speech becomes text ({time.time() - t:.1f} s)', 'what your country can do for you' in r.get('text', '').lower(), r)
+    ok('silence does not', 'error' in p.ask(op='hear', data=e(bytes(32000)).decode()))
+    k = ec.generate_private_key(ec.SECP256R1()); pub = k.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint); auth = os.urandom(16)
+    def read(x):
+        h, d = x; m = lambda k, *v: hmac.new(k, b''.join(v), hashlib.sha256).digest(); salt, srv_pub, c = d[:16], d[21:86], d[86:]; s = k.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), srv_pub)); prk = m(salt, m(m(auth, s), b'WebPush: info\0', pub, srv_pub, b'\1')); t = AESGCM(m(prk, b'Content-Encoding: aes128gcm\0\1')[:16]).decrypt(m(prk, b'Content-Encoding: nonce\0\1')[:12], c, None)
+        jwt, key = re.match(r'vapid t=(.*), k=(.*)', h['Authorization'] if 'Authorization' in h else h['authorization']).groups(); a, sig = jwt.rsplit('.', 1); sig = un(sig); ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), un(key)).verify(encode_dss_signature(int.from_bytes(sig[:32], 'big'), int.from_bytes(sig[32:], 'big')), a.encode(), ec.ECDSA(hashes.SHA256())); return json.loads(t.rstrip(b'\2'))
+    sub = {'endpoint': f'http://127.0.0.1:{srv.server_port}/x', 'p256dh': b64(pub), 'auth': b64(auth), 'at': f'http://127.0.0.1:{n}'}; r = p.ask(op='push', sub=sub); ok('notifications can be switched on', r.get('ok') and read(got[0])['title'] == 'Notifications are on' and p.ask(op='hello')['push'], (r, len(got)))
+    del got[:]; r = p.ask(op='new', text='do web')
+    for _ in range(300):
+        if got: break
+        time.sleep(0.1)
+    m = read(got[0]) if got else {}; ok('the phone hears that an agent needs the user', m.get('title') == 'Your agent needs you' and m.get('to') == '/t/' + r['id'], m); code[0] = 410; del got[:]; b.follow(r['id'], ['no']); 
+    for _ in range(50):
+        if not p.ask(op='hello')['push']: break
+        time.sleep(0.1)
+    ok('and that one is done, until the phone says stop', got and read(got[0])['title'] == 'Your agent is done' and not p.ask(op='hello')['push'], got); b.close(); srv.shutdown()
+G = [phone, remote, work, trouble, key, subscription, chatgpt, limits, alone, permission, control, attack, screen, others, outside, auto, command]
 def go(f):
     R.out = []; t = time.time()
     try: f()

@@ -200,12 +200,13 @@ impl Srv {
             (Obj::DataDevice, 1) => {
                 let src = m.u();
                 if let Some((oc, os)) = self.selection { if (oc, os) != (c, src) { self.send(oc, os, 2, a()); } }
-                self.selection = if src == 0 { None } else { Some((c, src)) };
+                self.selection = if src == 0 { None } else { Some((c, src)) }; self.board = None;
                 if let Some(f) = self.kb_focus { let fc = self.surfs[&f].client; self.offer_selection(fc); }
             }
             (Obj::DataOffer(oc, os), 1) => {
                 let mime = m.s(); let fd = self.clients.get_mut(&c).map_or(-1, |c| c.conn.take_fd());
                 if fd < 0 { return; }
+                if oc == 0 { if let Some(t) = self.board.clone() { std::thread::spawn(move || { use std::io::Write; let _ = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) }.write_all(t.as_bytes()); }); } else { unsafe { libc::close(fd); } } return; }
                 match self.clients.get_mut(&oc) { Some(o) if self.selection == Some((oc, os)) => { o.conn.push_fd(fd); o.conn.send(os, 1, a().s(&mime)); } _ => unsafe { libc::close(fd); } }
             }
             (Obj::DecoMgr, 1) => {
@@ -312,9 +313,17 @@ impl Srv {
             _ => {}
         }
     }
+    /// The clipboard and a phone: "take" puts what the phone sent in it, "give" hands out its text through a file.
+    pub fn clipboard(&mut self, what: &str) {
+        let d = crate::agent::remote::runtime(); if what == "take" { let f = format!("{d}/.clip-in"); let Ok(t) = std::fs::read_to_string(&f) else { return }; let _ = std::fs::remove_file(f); if let Some((oc, os)) = self.selection.take() { self.send(oc, os, 2, a()); } self.board = Some(t); if let Some(f) = self.kb_focus { let c = self.surfs[&f].client; self.offer_selection(c); } return; }
+        let put = move |b: &[u8]| { let f = format!("{d}/.clip-out"); let t = format!("{f}.new"); let _ = std::fs::remove_file(&t); let _ = std::os::unix::fs::OpenOptionsExt::mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&t).and_then(|mut o| std::io::Write::write_all(&mut o, b)).and_then(|_| std::fs::rename(&t, &f)); };
+        if let Some(t) = &self.board { return put(t.as_bytes()); } let Some((oc, os)) = self.selection else { return }; let Some(Obj::DataSource(m)) = self.obj(oc, os) else { return }; let Some(m) = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"].into_iter().find(|t| m.iter().any(|x| x == t)) else { return };
+        let mut p = [0; 2]; if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } != 0 { return; } let Some(o) = self.clients.get_mut(&oc) else { return }; o.conn.push_fd(p[1]); o.conn.send(os, 1, a().s(m)); let r = p[0];
+        std::thread::spawn(move || { let mut b = vec![]; let e = std::time::Instant::now(); let mut x = [0u8; 65536]; loop { let left = 2500 - e.elapsed().as_millis() as i32; let mut q = libc::pollfd { fd: r, events: libc::POLLIN, revents: 0 }; if left <= 0 || unsafe { libc::poll(&mut q, 1, left) } <= 0 { break; } let n = unsafe { libc::read(r, x.as_mut_ptr() as _, x.len()) }; if n <= 0 { put(&b); break; } b.extend(&x[..n as usize]); if b.len() > 1 << 20 { break; } } unsafe { libc::close(r); } });
+    }
     /// Tell a client about the clipboard contents.
     pub fn offer_selection(&mut self, c: u32) {
-        let src = self.selection.and_then(|(oc, os)| match self.obj(oc, os) { Some(Obj::DataSource(m)) => Some((oc, os, m)), _ => None });
+        let src = self.selection.and_then(|(oc, os)| match self.obj(oc, os) { Some(Obj::DataSource(m)) => Some((oc, os, m)), _ => None }).or_else(|| self.board.is_some().then(|| (0, 0, ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"].map(String::from).to_vec())));
         for dev in self.objs_of(c, |o| matches!(o, Obj::DataDevice)) {
             let Some((oc, os, mimes)) = &src else { self.send(c, dev, 5, a().u(0)); continue };
             let cl = self.clients.get_mut(&c).unwrap(); let id = cl.next_offer; cl.next_offer += 1;

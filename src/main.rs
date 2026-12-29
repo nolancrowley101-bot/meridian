@@ -4,12 +4,18 @@ mod apps;
 mod calc;
 mod client;
 mod config;
+mod dbus;
+mod drivers;
 mod gfx;
 mod init;
 mod json;
 mod keys;
 mod linux;
 mod server;
+mod services;
+mod snaps;
+mod update;
+mod voice;
 mod wire;
 
 fn main() {
@@ -17,6 +23,7 @@ fn main() {
     if std::process::id() == 1 { init::pid1() }
     // commands installed by `pkg` are links to this binary, found by the name they are called with
     let me = a.first().and_then(|p| p.rsplit('/').next()).unwrap_or("");
+    if me == "modprobe" { drivers::modprobe(&a[1..]) }
     if me == "linux-run" { linux::run(&a[1..]) }
     if me == "agent" { agent::cli::main(&a[1..]) } if me == "openclaw" { agent::claw::cli(&a[1..]) }
     if !["meridian", "init", "exe"].contains(&me) {
@@ -28,6 +35,7 @@ fn main() {
     match a.get(1).map(|s| s.as_str()) {
         Some("manager") => init::manager(),
         Some("server") => server::run(),
+        Some("fetch") if a.len() == 4 => if let Err(e) = update::fetcher(&a[2], a[3].parse().unwrap_or(0)) { eprintln!("{e}"); std::process::exit(1) },
         Some("agentd") => agent::service::main(),
         Some("openclaw") => agent::claw::cli(&a[2..]),
         Some("agent-room") => agent::room::enter(),

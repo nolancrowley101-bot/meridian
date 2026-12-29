@@ -118,6 +118,8 @@ fn settle(t: &Task, done: bool) {
 /// Keep or drop changes. The room is closed first, because its view of the files is about to change.
 fn decide(t: &Task, v: &[review::Change], keep: bool) -> Result<usize, String> {
     t.close(); let c = t.conf(); let base = c.base().ok_or("This agent has no files of yours.")?; let up = format!("{}/up", c.store); let mut n = 0; let mut bad = None;
+    // whatever the agent did can then be undone in Settings, under Updates & Undo
+    if keep && !v.is_empty() { let _ = crate::wire::init_call(&format!("snap agent “{}”", super::tools::plain(&t.with(|s| s.title.clone()), 60).replace('\n', " "))); }
     for x in v { let r = if keep { review::keep(&up, &base, x, &super::room::home()) } else { Ok(()) }; match r.and_then(|_| review::forget(&up, x)) { Ok(()) => n += 1, Err(e) => bad = Some(e) } }
     let left = review::list(&up, &base, c.files == "home").len(); if left == 0 { let _ = review::drop_layer(&c.store); } t.with(|s| s.changes = left); match bad { Some(e) => Err(e), None => Ok(n) }
 }

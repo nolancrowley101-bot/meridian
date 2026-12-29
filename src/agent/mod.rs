@@ -11,6 +11,7 @@ pub mod tools;
 pub mod work;
 pub mod service;
 pub mod web;
+pub mod remote;
 pub mod mcp;
 pub mod cli;
 

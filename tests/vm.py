@@ -4,13 +4,16 @@
   key ctrl-c | type TEXT | sh COMMAND (root shell on the serial port; needs the Troubleshoot boot entry) | reset | quit
 Coordinates are for a 1280x800 screen unless --size is given."""
 import argparse, json, os, re, shutil, socket, subprocess, sys, tempfile, time, zlib, struct
-p = argparse.ArgumentParser(); p.add_argument('--iso'); p.add_argument('--disk'); p.add_argument('--uefi', action='store_true'); p.add_argument('--vga', default='virtio-vga'); p.add_argument('--mem', default='2048'); p.add_argument('--size', default='1280x800'); p.add_argument('--name', default='vm'); p.add_argument('--entry', type=int, default=0); p.add_argument('--bus', default='virtio'); p.add_argument('--cpus', default='2'); p.add_argument('--net', default='user'); p.add_argument('--patience', type=float, default=60, help='seconds a command may take'); p.add_argument('--menu', type=float, default=4, help='seconds until the boot menu shows')
+p = argparse.ArgumentParser(); p.add_argument('--iso'); p.add_argument('--disk'); p.add_argument('--sound'); p.add_argument('--direct'); p.add_argument('--uefi', action='store_true'); p.add_argument('--vga', default='virtio-vga'); p.add_argument('--mem', default='2048'); p.add_argument('--size', default='1280x800'); p.add_argument('--name', default='vm'); p.add_argument('--entry', type=int, default=0); p.add_argument('--bus', default='virtio'); p.add_argument('--cpus', default='2'); p.add_argument('--net', default='user'); p.add_argument('--patience', type=float, default=60, help='seconds a command may take'); p.add_argument('--menu', type=float, default=4, help='seconds until the boot menu shows')
 a = p.parse_args(); W, H = map(int, a.size.split('x')); d = tempfile.mkdtemp(prefix='vm-'); log = f'{d}/serial'
 q = ['qemu-system-x86_64', '-machine', 'q35', '-cpu', 'max', '-accel', 'tcg,thread=multi', '-smp', a.cpus, '-m', a.mem, '-display', 'none', '-qmp', f'unix:{d}/qmp,server=on,wait=off', '-chardev', f'socket,id=s,path={d}/ser,server=on,wait=off,logfile={log}', '-serial', 'chardev:s', '-device', f'{a.vga},xres={W},yres={H}' if a.vga != 'VGA' else 'VGA', '-device', 'qemu-xhci', '-device', 'usb-tablet', '-device', 'usb-kbd']
 q += ['-nic', f'{a.net},model=virtio-net-pci'] if a.net != 'none' else ['-nic', 'none']
 if a.uefi:
     shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', f'{d}/vars'); q += ['-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd', '-drive', f'if=pflash,format=raw,file={d}/vars']
 if a.disk: q += ['-drive', f'if=none,id=hd,format=raw,file={a.disk}', '-device', {'virtio': 'virtio-blk-pci,drive=hd', 'sata': 'ide-hd,drive=hd', 'nvme': 'nvme,drive=hd,serial=1', 'usb': 'usb-storage,drive=hd'}[a.bus]]
+# --direct ARGS starts build/vmlinuz and build/system.img without a boot menu; --sound FILE.wav keeps what is played
+if a.direct is not None: q += ['-kernel', 'build/vmlinuz', '-initrd', os.environ.get('INITRD', 'build/system.img'), '-append', a.direct]
+if a.sound: q += ['-audiodev', 'none,id=au' if a.sound == 'none' else f'wav,id=au,path={a.sound}', '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=au']
 if a.iso: q += ['-cdrom', a.iso, '-boot', 'd']
 vm = subprocess.Popen(q, stderr=open(f'{d}/err', 'w')); t0 = time.time()
 def conn(n):
@@ -51,7 +54,7 @@ def until(s, t, start=0):
         time.sleep(0.25)
     print(f'[{a.name}] TIMEOUT waiting for "{s}"; serial tail:\n' + text()[-1500:]); return False
 if a.entry:
-    time.sleep(a.menu)
+    until('executed automatically', 60) if a.iso else time.sleep(a.menu)
     for _ in range(a.entry): keys(['down'])
     keys(['ret'])
 n = 0
@@ -75,6 +78,7 @@ for l in sys.stdin:
     elif c == 'sh':
         n += 1; s0 = len(text()); ser.sendall(f'{r}; echo END{n}""X\r'.encode()); ok = until(f'END{n}X', a.patience, s0); o = text()[s0:]; print(f'[{a.name}] $ {r}\n' + '\n'.join(x for x in o.replace('\r', '').split('\n')[1:] if f'END{n}X' not in x)[-3500:])
     elif c == 'reset': qmp('system_reset')
+    elif c == 'wake': print(f'[{a.name}]', qmp('query-status')); qmp('system_wakeup')
     elif c == 'wait-exit':
         try: vm.wait(float(r)); print(f'[{a.name}] VM powered off at {time.time() - t0:.0f}s')
         except subprocess.TimeoutExpired: print(f'[{a.name}] VM did not power off')

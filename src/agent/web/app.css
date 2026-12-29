@@ -98,3 +98,5 @@ textarea:focus, input[type=text]:focus { border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 3s !important; transition: none !important; } }
 ::placeholder { color: var(--dim); opacity: 1; }
 .send.stop svg { fill: currentColor; }
+.ib.rec { background: var(--bad); color: #fff; animation: beat 1.2s ease-in-out infinite alternate; } @keyframes beat { to { opacity: .6; } }
+.item { gap: 12px; } .item > svg { width: 22px; height: 22px; color: var(--accent); flex: none; } .item em { display: block; font-style: normal; font-size: 13.5px; color: var(--dim); } .sheet > .btn.go:first-child { width: 100%; } .sheet textarea { margin-bottom: 10px; }

@@ -14,7 +14,7 @@ rm -rf $R; mkdir -p $R/{bin,sbin,usr/{bin,sbin,libexec,share/pkg},etc/{ssl/certs
 chmod 1777 $R/tmp; chmod 700 $R/root
 cp build/busybox $R/bin/; build/busybox --list | while read -r a; do case $a in busybox|init|linuxrc|sudo) ;; *) ln -s busybox $R/bin/$a;; esac; done
 cp build/mke2fs build/e2fsck $R/sbin/
-cp $BIN/meridian $R/usr/bin/; cp $BIN/sudo $R/usr/bin/; ln -s ../usr/bin/meridian $R/sbin/init; ln -s usr/bin/meridian $R/init; ln -s meridian $R/usr/bin/linux-run; ln -s meridian $R/usr/bin/agent; ln -s meridian $R/usr/bin/openclaw
+cp $BIN/meridian $R/usr/bin/; cp $BIN/sudo $R/usr/bin/; ln -s ../usr/bin/meridian $R/sbin/init; ln -s usr/bin/meridian $R/init; ln -s meridian $R/usr/bin/linux-run; ln -s meridian $R/usr/bin/modprobe; ln -s meridian $R/usr/bin/agent; ln -s meridian $R/usr/bin/openclaw
 ln -s ../../bin/busybox $R/usr/bin/env
 # programs compiled here, or installed with pip or npm, look for the shared libraries of the developer tools
 mkdir -p $R/lib64; for l in ld-musl-x86_64.so.1 libgcompat.so.0; do ln -s /linux/lib/$l $R/lib/$l; done; ln -s /linux/lib/ld-linux-x86-64.so.2 $R/lib64/; printf '/linux/lib\n/linux/usr/local/lib\n/linux/usr/lib\n' > $R/etc/ld-musl-x86_64.path

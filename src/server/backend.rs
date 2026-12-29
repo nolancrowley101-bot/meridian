@@ -138,7 +138,7 @@ impl Dev {
         } else if has(&ev, 3) && has(&ab, 0) && has(&ab, 1) && (has(&key, 0x110) || has(&key, 0x14a)) {
             let (x, y) = (range(0), range(1)); if x.1 > x.0 && y.1 > y.0 { d.abs = Some((x.0, x.1, y.0, y.1)); }
         }
-        if !has(&ev, 1) && !has(&ev, 2) && !has(&ev, 3) { return None; }
+        if !has(&ev, 1) && !has(&ev, 2) && !has(&ev, 3) && !has(&ev, 5) { return None; }
         Some(d)
     }
     /// Err when the device has been unplugged.
@@ -161,6 +161,8 @@ impl Dev {
             (1, 0..=0xff) if v != 2 => out.push(Ev::Key(c, v != 0)),
             (2, 0) => { self.rel.0 += v as f32; self.moved = true }
             (2, 1) => { self.rel.1 += v as f32; self.moved = true }
+            // the lid of a laptop, passed on like a key
+            (5, 0) if v == 1 => out.push(Ev::Key(0x1ff, true)),
             (2, 8) if !self.hires => out.push(Ev::Scroll(0.0, -v as f32 * 15.0)),
             (2, 11) => out.push(Ev::Scroll(0.0, -v as f32 / 8.0)),
             (2, 6) => out.push(Ev::Scroll(v as f32 * 15.0, 0.0)),
@@ -240,6 +242,8 @@ impl Backend {
     pub fn modes(&self) -> Vec<String> {
         match &self.out { Out::Drm(d) => { let mut v: Vec<String> = vec![]; for m in &d.modes { let s = format!("{}x{}", m.h[0], m.v[0]); if !v.contains(&s) { v.push(s) } } v } Out::Test { w, h } => vec![format!("{w}x{h}")] }
     }
+    /// After sleep the screen has to be set up again.
+    pub fn wake(&mut self) { if let Out::Drm(d) = &mut self.out { let m = format!("{}x{}", d.w, d.h); d.set_mode(&m); } }
     pub fn set_mode(&mut self, m: &str) { if let Out::Drm(d) = &mut self.out { if format!("{}x{}", d.w, d.h) != m { d.set_mode(m); } } }
     pub fn fds(&self) -> Vec<RawFd> {
         match &self.out { Out::Drm(d) => [d.f.as_raw_fd(), self.notify].into_iter().chain(self.devs.values().map(|d| d.f.as_raw_fd())).collect(), Out::Test { .. } => vec![0] }
