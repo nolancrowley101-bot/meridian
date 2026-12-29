@@ -60,6 +60,7 @@ pub struct Shell {
     hw: [crate::json::J; 4], osd: Option<(&'static str, f32, Instant)>, woke: String, told: [String; 3],
     /// Listening to the microphone: 0 not, 1 yes, 2 turning speech into words. The key that is held, and what came out of it.
     hear: u8, pub hold: u32, heard: Arc<Mutex<Option<Result<String, String>>>>,
+    log: crate::timeline::Log,
 }
 
 fn tm(off_months: i32) -> (libc::tm, libc::tm) {
@@ -79,10 +80,10 @@ pub fn app_id(s: &str) -> &str { s.strip_prefix("org.mozilla.").unwrap_or(s) }
 pub fn load_apps() -> Vec<App> {
     let b = |id: &str, name: &str, words: &str| App { id: id.into(), name: name.into(), words: words.into(), exec: String::new(), icon: None };
     let mut v = vec![b("files", "Files", "folders documents finder explorer"), b("agents", "Agents", "ai assistant claude chat ask gpt model automation"), b("terminal", "Terminal", "shell command console"), b("editor", "Editor", "text notes code write"), b("viewer", "Photos", "images pictures viewer png"), b("calculator", "Calculator", "math sums"),
-        b("monitor", "Activity", "processes cpu memory task manager"), b("store", "Software", "apps install packages store"), b("settings", "Settings", "preferences control panel theme wallpaper icons phone website shortcuts"), b("installer", "Install Meridian", "disk setup"), b("welcome", "Welcome", "tour start guide")];
+        b("monitor", "Activity", "processes cpu memory task manager"), b("store", "Software", "apps install packages store"), b("settings", "Settings", "preferences control panel theme wallpaper icons phone website shortcuts"), b("timeline", "Timeline", "history recent what did i do find opened yesterday search"), b("installer", "Install Meridian", "disk setup"), b("welcome", "Welcome", "tour start guide")];
     if crate::wire::init_call("mode").as_deref() == Ok("installed") { v.retain(|a| a.id != "installer"); }
     // inside an agent's room, these would have nothing to work with
-    if std::env::var_os("MERIDIAN_ROOM").is_some() { v.retain(|a| !["agents", "installer", "store", "welcome"].contains(&a.id.as_str())); }
+    if std::env::var_os("MERIDIAN_ROOM").is_some() { v.retain(|a| !["agents", "installer", "store", "welcome", "timeline"].contains(&a.id.as_str())); }
     // applications installed from the Linux software collection
     let has = |p: &str| ["usr/bin", "bin"].iter().any(|d| std::fs::symlink_metadata(format!("/linux/{d}/{p}")).is_ok()); let t = |id: &str, name: &str, words: &str, c: &str| App { id: id.into(), name: name.into(), words: words.into(), exec: format!("terminal {c}"), icon: None };
     if has("bash") { v.push(t("devshell", "Developer Shell", "bash python java node git gcc linux command console", "exec linux-run")); }
@@ -109,7 +110,7 @@ impl Shell {
     }
     pub fn new() -> Shell {
         Shell { over: Over::None, lock: None, apps: load_apps(), toasts: vec![], past: vec![], hot_btn: None, super_alone: false, binds: HashMap::new(), record: None, bar_shown: false, dock_in: false, dock_since: Instant::now() - Duration::from_secs(9), dock_along: 0.0, corner: 0, drag: None, last_ws: 0, put_away: vec![], load: (0.0, 0.0, 0, 0), pressed: false, last_input: Instant::now(), right: None, shot: None, strip: None, strip_hot: false, strip_at: None, hover: None, dock_hover: None, bar_hover: None, clock: String::new(), date: String::new(), date_short: String::new(),
-            opened: Instant::now(), net: String::new(), batt: None, polled: Instant::now() - Duration::from_secs(9), dock_shown: false, files: vec![], linux_n: 0, watch: watch(), agents: None, hw: Default::default(), osd: None, woke: String::new(), told: Default::default(), hear: 0, hold: 0, heard: Default::default() }
+            opened: Instant::now(), net: String::new(), batt: None, polled: Instant::now() - Duration::from_secs(9), dock_shown: false, files: vec![], linux_n: 0, watch: watch(), agents: None, hw: Default::default(), osd: None, woke: String::new(), told: Default::default(), hear: 0, hold: 0, heard: Default::default(), log: Default::default() }
     }
     pub fn animating(&self) -> bool { (self.opened.elapsed() < Duration::from_millis(140) && !matches!(self.over, Over::None)) || self.toasts.iter().any(|t| { let e = t.t.elapsed().as_millis(); e < 180 || e > 4800 }) }
     pub fn next_tick(&self) -> i32 { if self.hear == 0 && self.osd.is_none() && self.toasts.is_empty() && self.lock.as_ref().is_none_or(|l| l.wait.is_none()) { 1000 } else { 100 } }
@@ -567,10 +568,11 @@ impl Srv {
                 if !exec.is_empty() { let w: Vec<&str> = exec.split(' ').collect(); return self.spawn(w[0], &w[1..]); }
                 // one Settings, Software or Activity window is enough: bring the existing one forward
                 if p == "agents" { if let Some(s) = self.wins.iter().rev().find(|w| w.mapped && w.app == p).map(|w| w.sid) { self.activate(s); if !rest.is_empty() { self.command(&format!("menu {s} arg {rest}")); } return; } }
-                if ["settings", "store", "monitor", "calculator", "installer", "welcome"].contains(&p) && rest.is_empty() { if let Some(s) = self.wins.iter().rev().find(|w| w.mapped && w.app == p).map(|w| w.sid) { return self.activate(s); } }
+                if ["settings", "store", "monitor", "calculator", "installer", "welcome", "timeline"].contains(&p) && rest.is_empty() { if let Some(s) = self.wins.iter().rev().find(|w| w.mapped && w.app == p).map(|w| w.sid) { return self.activate(s); } }
                 let me = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or("/usr/bin/meridian".into()); let mut v = vec!["app", p]; if !rest.is_empty() { v.push(rest); } self.spawn(&me, &v);
             }
             "start" => self.start_app(r, ""),
+            "reopen" => { let (a, at) = r.split_once('\t').unwrap_or((r, "")); if at.starts_with("http") { self.command(&format!("page {at}")) } else { let (a, at) = (a.to_string(), at.trim_start_matches("file://").to_string()); match self.wins.iter().rev().find(|w| w.mapped && w.app == a && (at.is_empty() || w.doc == at)).map(|w| w.sid) { Some(s) => self.activate(s), None => self.start_app(&a, &at) } } }
             "page" => { match self.find_app("browser") { Some(a) => self.start_app(&a.id, r), None => self.notify("No web browser", "Install one from Software to open web pages.") } }
             "exec" => {
                 let ok = p.contains(['=', '$', '(', '"', '\'', ';']) || if p.contains('/') { std::path::Path::new(p).exists() } else { std::env::var("PATH").unwrap_or_default().split(':').any(|d| std::fs::symlink_metadata(format!("{d}/{p}")).is_ok()) };
@@ -669,6 +671,12 @@ impl Srv {
         let l = n.to_lowercase(); let web = |a: &&App| ["firefox", "chromium"].iter().any(|k| a.id.contains(k)) || a.words.to_lowercase().contains("web browser");
         self.sh.apps.iter().find(|a| a.id.to_lowercase() == l || a.name.to_lowercase() == l).or_else(|| if l == "browser" || l == "web browser" { self.sh.apps.iter().find(web) } else { None }).cloned()
     }
+    /// Tell the timeline what is in front. An agent's own desktop has none.
+    fn note_front(&mut self) {
+        if std::env::var_os("MERIDIAN_ROOM").is_some() { return; } let idle = self.sh.last_input.elapsed().as_secs() as i64; let mut log = std::mem::take(&mut self.sh.log);
+        let w = if self.locked() { None } else { self.active() }; let pid = w.and_then(|w| self.surfs.get(&w.sid)).and_then(|s| self.clients.get(&s.client)).map_or(0, |c| c.conn.pid()); let name = w.map_or("", |w| self.sh.apps.iter().find(|a| a.id == w.app).map_or(w.app.as_str(), |a| a.name.as_str()));
+        log.tick(w.map(|w| crate::timeline::Front { app: &w.app, name, title: &w.title, doc: &w.doc, pid }), idle, &self.cfg); self.sh.log = log;
+    }
     pub fn start_app(&mut self, app: &str, arg: &str) {
         let Some(a) = self.find_app(app) else { return };
         if a.exec.is_empty() || a.exec.starts_with("terminal ") { self.command(format!("launch {} {arg}", a.id).trim()) } else { let mut w: Vec<&str> = a.exec.split(' ').collect(); if !arg.is_empty() { w.push(arg); } self.spawn(w[0], &w[1..]) }
@@ -713,6 +721,7 @@ impl Srv {
         if self.sh.toasts.iter().any(|t| t.t.elapsed() > Duration::from_secs(5)) { self.sh.toasts.retain(|t| t.t.elapsed() <= Duration::from_secs(5)); self.damage_all(); }
         let done = self.sh.lock.as_ref().and_then(|l| l.wait.as_ref()).and_then(|w| *w.lock().unwrap());
         if let Some(ok) = done { if ok { self.sh.lock = None; self.pointer(); } else if let Some(l) = &mut self.sh.lock { l.wait = None; l.err = "That password is not right. Try again.".into(); } self.damage_all(); }
+        if self.logged.elapsed() > Duration::from_millis(900) { self.logged = Instant::now(); self.note_front(); }
         if self.sh.polled.elapsed() > Duration::from_secs(3) {
             self.sh.polled = Instant::now(); unsafe { while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {} }
             self.machine(); let net = address(); let bat = battery(); if net != self.sh.net || bat != self.sh.batt { self.sh.net = net; self.sh.batt = bat; self.damage_bar(); }

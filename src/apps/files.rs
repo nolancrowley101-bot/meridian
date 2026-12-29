@@ -66,6 +66,7 @@ impl Files {
     }
 }
 impl App for Files {
+    fn doc(&self) -> String { self.dir.to_string_lossy().into_owned() }
     fn title(&self) -> String { if self.dir == trash() { "Trash".into() } else if self.dir == P::new(&home()) { "Home".into() } else { self.dir.file_name().map_or("Computer".into(), |n| n.to_string_lossy().into_owned()) } }
     fn menus(&self) -> String { let t = |b| if b { "✓" } else { "" }; format!("File\n\tNew Window|ctrl+n|win\n\tNew Folder|ctrl+shift+n|New Folder\n\t-\n\tOpen||Open\n\tGive to an Agent…||Give to an Agent…\n\tSend to Phone||Send to Phone\n\tRename…|f2|Rename…\n\tGet Info|ctrl+i|Get Info\n\t-\n\tMove to Trash|delete|Move to Trash\nEdit\n\tCut|ctrl+x|Cut\n\tCopy|ctrl+c|Copy\n\tPaste|ctrl+v|Paste\n\tSelect All|ctrl+a|all\n\t-\n\tFind|ctrl+f|find\nView\n\t{}Icons|ctrl+1|grid\n\t{}List|ctrl+2|list\n\t-\n\t{}Sort by Name||s0\n\t{}Sort by Date||s1\n\t{}Sort by Size||s2\n\t-\n\t{}Show Hidden Files|ctrl+h|hidden\nGo\n\tBack|alt+left|back\n\tForward|alt+right|fwd\n\tEnclosing Folder|alt+up|up\n\tHome|alt+home|home\n\t-\n\tOpen in Terminal||terminal\n", t(self.grid), t(!self.grid), t(self.sort == 0), t(self.sort == 1), t(self.sort == 2), t(self.hidden)) }
     fn menu(&mut self, id: &str, ui: &mut Ui) { if matches!(self.dlg, Dlg::None) && !(self.search && ui.focus.is_some() && ["Cut", "Copy", "Paste", "all", "Move to Trash"].contains(&id)) { self.act(id, ui) } }

@@ -99,6 +99,7 @@ impl Editor {
     }
 }
 impl App for Editor {
+    fn doc(&self) -> String { self.path.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned()) }
     fn title(&self) -> String { format!("{}{}", self.path.as_ref().and_then(|p| p.file_name()).map_or("Untitled".into(), |n| n.to_string_lossy()), if self.dirty { " (edited)" } else { "" }) }
     fn menus(&self) -> String { "File\n\tNew|ctrl+n|new\n\tOpen…|ctrl+o|open\n\t-\n\tSave|ctrl+s|save\n\tSave As…|ctrl+shift+s|saveas\nEdit\n\tUndo|ctrl+z|undo\n\tRedo|ctrl+shift+z|redo\n\t-\n\tCut|ctrl+x|cut\n\tCopy|ctrl+c|copy\n\tPaste|ctrl+v|paste\n\tSelect All|ctrl+a|all\nFind\n\tFind…|ctrl+f|find\n\tFind Next|ctrl+g|next\n\tFind Previous|ctrl+shift+g|prev\nView\n\tLarger Text|ctrl+=|big\n\tSmaller Text|ctrl+-|small\n".into() }
     fn menu(&mut self, id: &str, ui: &mut Ui) { if self.dlg == Dlg::None && !(ui.focus.is_some() && ["cut", "copy", "paste", "all"].contains(&id)) { self.act(id, ui) } else if let Some(c) = match id { "cut" => Some('x'), "copy" => Some('c'), "paste" => Some('v'), "all" => Some('a'), _ => None } { ui.keys.push(crate::client::ui::Key { code: 0, mods: keys::CTRL, ch: Some(c) }) } }

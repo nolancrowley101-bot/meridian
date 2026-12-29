@@ -43,6 +43,7 @@ impl Viewer {
     fn name(&self) -> String { self.files.get(self.i).and_then(|p| p.rsplit('/').next()).unwrap_or("Photos").into() }
 }
 impl App for Viewer {
+    fn doc(&self) -> String { self.files.get(self.i).filter(|_| !self.grid).cloned().unwrap_or_default() }
     fn title(&self) -> String { if self.grid { "Photos".into() } else { self.name() } }
     fn menus(&self) -> String { "View\n\tAll Pictures||all\n\t-\n\tZoom In|ctrl+=|in\n\tZoom Out|ctrl+-|out\n\tFit Window|ctrl+0|fit\n\t-\n\tNext||next\n\tPrevious||prev\nPicture\n\tUse as Wallpaper||wall\n".into() }
     fn menu(&mut self, id: &str, ui: &mut Ui) { match id { "all" => { if self.files.len() == 1 { *self = Viewer::new(""); } self.grid = true } "in" => self.zoom = (if self.zoom == 0.0 { 1.0 } else { self.zoom } * 1.25).min(16.0), "out" => self.zoom = (if self.zoom == 0.0 { 1.0 } else { self.zoom } / 1.25).max(0.05), "fit" => { self.zoom = 0.0; self.off = (0.0, 0.0) } "next" => self.go(1), "prev" => self.go(-1), "wall" => if let Some(p) = self.files.get(self.i).filter(|_| !self.grid) { ui.command(&format!("set wallpaper {p}")) }, _ => {} } }

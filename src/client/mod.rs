@@ -12,6 +12,8 @@ pub use ui::{Act, Kind, Ui};
 pub trait App {
     fn title(&self) -> String;
     fn frame(&mut self, ui: &mut Ui);
+    /// The file or folder that is open, as a full path.
+    fn doc(&self) -> String { String::new() }
     /// Menu bar contents; see `server::shell::parse_menus` for the format.
     fn menus(&self) -> String { String::new() }
     fn menu(&mut self, _id: &str, _ui: &mut Ui) {}
@@ -138,7 +140,7 @@ pub fn run(app: &mut dyn App, id: &str, w: i32, h: i32) -> ! {
     if c.shell != 0 { c.c.send(c.shell, 0, a().u(c.surf)); }
     c.c.send(c.tl, 3, a().s(id)); c.c.send(c.tl, 8, a().i(360).i(240)); c.c.send(c.surf, 6, a());
     while !c.ready { if !c.pump(3000) { std::process::exit(1); } }
-    let cfg = Config::parse(&c.cfg); let mut ui = Ui::new(Theme::new(&cfg), cfg); ui.describe = std::env::var_os("MERIDIAN_DESCRIBE").is_some() && c.shell != 0; let mut told = String::new(); let (mut title, mut menus, mut cfgs) = (String::new(), String::from("\0"), String::new());
+    let cfg = Config::parse(&c.cfg); let mut ui = Ui::new(Theme::new(&cfg), cfg); ui.describe = std::env::var_os("MERIDIAN_DESCRIBE").is_some() && c.shell != 0; let mut told = String::new(); let mut doc = String::new(); let (mut title, mut menus, mut cfgs) = (String::new(), String::from("\0"), String::new());
     let mut rep: Option<(u32, Instant)> = None; let mut dirty = true; let mut scale = 0.0;
     loop {
         if c.cfg != cfgs { cfgs = c.cfg.clone(); let g = Config::parse(&cfgs); ui.t = Theme::new(&g); crate::gfx::icons::use_set(g.get("icons"), ui.t.dark); let s = g.num("_scale").clamp(1.0, 4.0); ui.cfg = g; if s != scale { scale = s; c.c.send(c.surf, 8, a().i(s as i32)); } dirty = true; }
@@ -168,6 +170,7 @@ pub fn run(app: &mut dyn App, id: &str, w: i32, h: i32) -> ! {
         let can = c.cb.is_none_or(|b| b.1.elapsed() > Duration::from_millis(1000));
         if dirty && can {
             dirty = false; pass(app, &mut ui, &mut c); for _ in 0..16 { if !std::mem::take(&mut ui.again) { break; } pass(app, &mut ui, &mut c); } dirty |= ui.again;
+            let d = app.doc(); if d != doc { doc = d; if c.shell != 0 { c.c.send(c.shell, 6, a().u(c.surf).s(&doc)); } }
             let t = app.title(); if t != title { title = t; c.c.send(c.tl, 2, a().s(&title)); }
             let m = app.menus(); if m != menus { menus = m; if c.shell != 0 { c.c.send(c.shell, 1, a().u(c.surf).s(&menus)); } }
             if ui.cursor != c.shape && c.cdev != 0 { c.shape = ui.cursor; c.c.send(c.cdev, 1, a().u(c.enter).u(c.shape)); }

@@ -8,6 +8,7 @@ pub mod phone;
 pub mod settings_agents;
 pub mod system;
 pub mod terminal;
+pub mod timeline;
 use crate::client::run;
 
 pub fn start(name: &str, arg: Option<&str>) {
@@ -21,6 +22,7 @@ pub fn start(name: &str, arg: Option<&str>) {
         "monitor" => run(&mut system::Monitor::new(), name, 820, 560),
         "installer" => run(&mut system::Installer::new(), name, 640, 470),
         "store" => run(&mut system::Store::new(), name, 860, 580),
+        "timeline" => run(&mut timeline::Timeline::new(a), name, 820, 620),
         "calculator" => run(&mut small::Calculator::default(), name, 320, 470),
         "viewer" => run(&mut small::Viewer::new(a), name, 860, 600),
         "welcome" => run(&mut small::Welcome::default(), name, 720, 600),

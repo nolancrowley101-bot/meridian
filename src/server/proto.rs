@@ -219,6 +219,7 @@ impl Srv {
             (Obj::Shell, 2) => { let (t, b) = (m.s(), m.s()); self.notify(&t, &b) }
             (Obj::Shell, 3) => { let s = m.s(); self.command(&s) }
             (Obj::Shell, 4) => { let (s, t) = (m.u(), m.s()); if let Some(Obj::Surface(s)) = self.obj(c, s) { if let Some(w) = self.win_mut(s) { w.about = t; } } }
+            (Obj::Shell, 6) => { let (s, t) = (m.u(), m.s()); if let Some(Obj::Surface(s)) = self.obj(c, s) { if let Some(w) = self.win_mut(s) { w.doc = t; } } }
             (Obj::Shell, 5) => { let q = m.s(); let t = if q == "windows" { self.window_list() } else if let Some(a) = q.strip_prefix("app ") { self.find_app(a).map(|a| a.id).unwrap_or_default() } else { String::new() }; self.send(c, me, 2, a().s(&t)); }
             _ => {}
         }

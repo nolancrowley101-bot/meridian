@@ -15,6 +15,7 @@ mod server;
 mod services;
 mod snaps;
 mod update;
+mod timeline;
 mod voice;
 mod wire;
 

@@ -119,6 +119,7 @@ pub fn app_style(id: &str) -> (Color, Color, &'static str) {
         "viewer" => (rgb(0xc792ff), rgb(0x7a42e0), "image"),
         "welcome" => (rgb(0x7f8cff), rgb(0x4038c9), "sparkle"),
         "installer" => (rgb(0x4fd6d6), rgb(0x0b7f94), "drive"),
+        "timeline" => (rgb(0x6fd3ff), rgb(0x3a6ff0), "clock"),
         "store" => (rgb(0xff7fae), rgb(0xd72c74), "store"),
         "devshell" => (rgb(0x3fb5a3), rgb(0x0e5f5c), "terminal"),
         "claude-code" => (rgb(0xf2a988), rgb(0xc7623c), "sparkle"),
@@ -169,6 +170,7 @@ fn solid(sym: &str) -> &'static [(char, &'static str)] {
         "sparkle" => &[('f', "M12 2.5C12.9 8.6 15.4 11.1 21.5 12C15.4 12.9 12.9 15.4 12 21.5C11.1 15.4 8.6 12.9 2.5 12C8.6 11.1 11.1 8.6 12 2.5Z")],
         "drive" => &[('f', "R2.5 5 19 14 3.5"), ('c', "M2.5 13H21.5M6.5 16H6.6M11 16H17.5")],
         "store" => &[('s', "M8.5 9V7.2C8.5 5.2 10 3.8 12 3.8C14 3.8 15.5 5.2 15.5 7.2V9"), ('f', "M4.6 8H19.4L20.6 20.6H3.4Z"), ('c', "M8.8 11.6C8.8 13.9 10.2 15 12 15C13.8 15 15.2 13.9 15.2 11.6")],
+        "clock" => &[('f', "O12 12 9.6"), ('c', "M12 6.8V12L15.6 14.2")],
         "grid" => &[('f', "R3.6 3.6 7.4 7.4 2R13 3.6 7.4 7.4 2R3.6 13 7.4 7.4 2R13 13 7.4 7.4 2")],
         "trash" => &[('s', "M4.5 6H19.5M9.5 5.4V3.8H14.5V5.4"), ('f', "M5.8 8.4H18.2L17.2 19.4Q17 21.3 15.2 21.3H8.8Q7 21.3 6.8 19.4Z"), ('c', "M10 12V17.4M14 12V17.4")],
         "cpu" => &[('s', "M9 3V6M15 3V6M9 18V21M15 18V21M3 9H6M3 15H6M18 9H21M18 15H21"), ('f', "R5.5 5.5 13 13 3"), ('h', "R9.4 9.4 5.2 5.2 1")],
@@ -277,6 +279,22 @@ fn art(id: &str) -> &'static str {
             ......kmmk......\
             ....kkkkkkkk....\
             ................",
+        "timeline" => ".....kkkkkk.....\
+            ...kkBBBBBBkk...\
+            ..kBBwwwwwwBBk..\
+            .kBwwwwkkwwwwBk.\
+            .kBwwwwkkwwwwBk.\
+            kBwwwwwkkwwwwwBk\
+            kBwwwwwkkwwwwwBk\
+            kBwwwwwkkwwwwwBk\
+            kBwwwwwkkkkkwwBk\
+            kBwwwwwwkkkkwwBk\
+            kBwwwwwwwwwwwwBk\
+            .kBwwwwwwwwwwBk.\
+            .kBwwwwwwwwwwBk.\
+            ..kBBwwwwwwBBk..\
+            ...kkBBBBBBkk...\
+            .....kkkkkk.....",
         "calculator" => "..kkkkkkkkkkkk..\
             ..kooooooooook..\
             ..kokkkkkkkkok..\
@@ -412,7 +430,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_set_draws_every_app() {
-        let ids = ["agents", "files", "terminal", "editor", "settings", "monitor", "calculator", "viewer", "welcome", "installer", "store", "launcher", "trash", "devshell", "claude-code", "codex", "other"];
+        let ids = ["agents", "files", "terminal", "editor", "settings", "monitor", "calculator", "viewer", "welcome", "installer", "store", "timeline", "launcher", "trash", "devshell", "claude-code", "codex", "other"];
         for i in ids { assert_eq!(art(i).len(), 256, "{i}"); }
         for set in 0..SETS.len() { let mut seen = std::collections::HashSet::new(); for i in ids { for s in [1.0, 2.0] { let mut c = Canvas::new(48 * s as i32, 48 * s as i32, s); app_icon_in(&mut c, set, i, rect(0.0, 0.0, 48.0, 48.0)); assert!(c.px.iter().filter(|p| **p != 0).count() > 100, "{set} {i}"); if s == 1.0 { seen.insert(c.px); } } } assert_eq!(seen.len(), ids.len(), "{set}: two apps look the same"); }
     }

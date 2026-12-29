@@ -27,13 +27,14 @@ pub enum Cursor { Shape(u32), Surface(Sid, i32, i32), Hidden }
 
 pub struct Window {
     pub sid: Sid, xs: u32, tl: u32, pub title: String, pub app: String, pub r: Rect, pub mapped: bool, pub state: State, min: (f32, f32), pub deco: Deco,
-    pub menus: Vec<shell::MenuDef>, pub ws: usize, restore: Rect, pub parent: Option<Sid>, pub hidden: bool, about: String, configured: bool, born: Option<Instant>, sent: (i32, i32, u32),
+    pub menus: Vec<shell::MenuDef>, pub ws: usize, restore: Rect, pub parent: Option<Sid>, pub hidden: bool, about: String, /// The file or folder it shows, if its app says so.
+    pub doc: String, configured: bool, born: Option<Instant>, sent: (i32, i32, u32),
     /// Its turn when windows arrange themselves.
     pub order: Sid, before: Option<Rect>,
 }
 impl Window {
     fn new(sid: Sid, xs: u32, tl: u32) -> Window {
-        Window { sid, xs, tl, title: String::new(), app: String::new(), r: Rect::default(), mapped: false, state: State::Normal, min: (120.0, 80.0), deco: Deco::Client, menus: vec![], ws: 0, restore: Rect::default(), parent: None, hidden: false, about: String::new(), configured: false, born: None, sent: (-1, -1, 0), order: sid, before: None }
+        Window { sid, xs, tl, title: String::new(), app: String::new(), r: Rect::default(), mapped: false, state: State::Normal, min: (120.0, 80.0), deco: Deco::Client, menus: vec![], ws: 0, restore: Rect::default(), parent: None, hidden: false, about: String::new(), doc: String::new(), configured: false, born: None, sent: (-1, -1, 0), order: sid, before: None }
     }
     fn bar(&self) -> f32 { if self.deco == Deco::Server && self.state != State::Full { TITLE } else { 0.0 } }
     fn radius(&self, cfg: &Config) -> f32 { if matches!(self.state, State::Max | State::Full) || self.deco == Deco::Client { 0.0 } else { cfg.num("window.radius").clamp(0.0, 24.0) } }
@@ -42,6 +43,7 @@ impl Window {
 struct Ghost { px: Vec<u32>, w: i32, h: i32, from: Rect, to: Rect, t: Instant }
 
 pub struct Srv {
+    logged: Instant,
     be: Backend, cv: Canvas, pub lw: f32, pub lh: f32, scale: f32,
     pub cfg: Config, pub th: Theme, wall: Vec<u32>, frost: Vec<u32>, wall_key: String,
     clients: HashMap<u32, Client>, next_client: u32, surfs: HashMap<Sid, Surface>, next_sid: Sid, serial: u32,
@@ -59,7 +61,7 @@ pub fn run() -> ! {
     let be = Backend::new(cfg.get("display.mode"));
     let (w, h) = be.size();
     let th = Theme::new(&cfg);
-    let mut s = Srv { be, cv: Canvas::new(w, h, 1.0), lw: 0.0, lh: 0.0, scale: 1.0, cfg, th, wall: vec![], frost: vec![], wall_key: String::new(), clients: HashMap::new(), next_client: 1, surfs: HashMap::new(), next_sid: 1, serial: 1,
+    let mut s = Srv { logged: Instant::now(), be, cv: Canvas::new(w, h, 1.0), lw: 0.0, lh: 0.0, scale: 1.0, cfg, th, wall: vec![], frost: vec![], wall_key: String::new(), clients: HashMap::new(), next_client: 1, surfs: HashMap::new(), next_sid: 1, serial: 1,
         wins: vec![], popups: vec![], ghosts: vec![], ws: 0, mx: 0.0, my: 0.0, mods: 0, caps: false, buttons: 0, ptr_focus: None, kb_focus: None, cursor: Cursor::Shape(1), last_cursor: IRect::default(),
         grab: None, snap_hint: None, eaten: HashSet::new(), last_click: (Instant::now(), 0.0, 0.0), selection: None, board: None, under: None, damage: vec![], want_frame: false, start: Instant::now(), sh: shell::Shell::new(), calm: None };
     let dir = crate::wire::runtime_dir(); let sock = format!("{dir}/wayland-0"); let _ = std::fs::remove_file(&sock);

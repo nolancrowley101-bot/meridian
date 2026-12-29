@@ -35,6 +35,8 @@ impl Args {
 }
 
 impl Conn {
+    /// The program at the other end.
+    pub fn pid(&self) -> i32 { let mut c = libc::ucred { pid: 0, uid: 0, gid: 0 }; let mut n = std::mem::size_of::<libc::ucred>() as u32; unsafe { libc::getsockopt(self.fd, libc::SOL_SOCKET, libc::SO_PEERCRED, &mut c as *mut _ as *mut _, &mut n); } c.pid }
     pub fn new(fd: RawFd) -> Conn {
         unsafe { let f = libc::fcntl(fd, libc::F_GETFL); libc::fcntl(fd, libc::F_SETFL, f | libc::O_NONBLOCK); libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); }
         Conn { fd, inb: vec![], infds: VecDeque::new(), out: vec![], outfds: vec![] }
