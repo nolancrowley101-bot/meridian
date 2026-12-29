@@ -21,6 +21,7 @@ pub fn asks() -> bool { static A: std::sync::OnceLock<bool> = std::sync::OnceLoc
 pub struct Edit { pub cur: usize, pub anchor: usize, off: f32 }
 #[derive(Default, Clone, Copy)]
 pub struct Scroll { pub y: f32, drag: Option<f32> }
+impl Scroll { pub fn at(y: f32) -> Scroll { Scroll { y, drag: None } } }
 pub struct Hit { pub hot: bool, pub held: bool, pub clicked: bool, pub focused: bool }
 
 pub struct Ui {

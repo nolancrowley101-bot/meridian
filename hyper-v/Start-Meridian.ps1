@@ -9,6 +9,11 @@
   Puts the machine in your home network, so that your phone can reach its agent website there. Without it, the machine is
   on Hyper-V's own network, which only this PC can see. Works for a new and for an existing machine. If Hyper-V has no
   external switch yet, one named "Meridian LAN" is made, which interrupts this PC's network for a few seconds.
+.PARAMETER Upgrade
+  Puts the new meridian.iso into the machine you already have and starts it from there. Nothing on its disk changes until
+  you choose "Update, Keep My Files" in Meridian. The machine has to be shut down first.
+.EXAMPLE
+  .\Start-Meridian.ps1 -Upgrade
 .EXAMPLE
   .\Start-Meridian.ps1 -Generation 1 -Width 1280 -Height 800
 #>
@@ -24,6 +29,7 @@ param(
     [int]$Height = 900,
     [ValidateRange(10, 600)][int]$WatchSeconds = 45,
     [switch]$Lan,
+    [switch]$Upgrade,
     [switch]$NoWindow
 )
 $ErrorActionPreference = 'Stop'
@@ -51,27 +57,46 @@ function Get-HomeSwitch {
     (New-VMSwitch -Name 'Meridian LAN' -NetAdapterName $adapter.Name -AllowManagementOS $true).Name
 }
 
+# The disc image. It is large, so it may come in parts that belong together; newer parts replace an older image.
+function Get-Disc {
+    $parts = @(Get-ChildItem -LiteralPath $here -File | Where-Object { $_.Name -match '^meridian\.iso\.\d{3}$' } | Sort-Object Name)
+    $sums = Join-Path $here 'meridian.iso.sha256'; $whole = Join-Path $here 'meridian.iso'
+    if ($Iso -ne $whole -or -not $parts -or -not (Test-Path -LiteralPath $sums)) {
+        if (Test-Path -LiteralPath $Iso) { return (Resolve-Path -LiteralPath $Iso).Path }
+        throw "Could not find $Iso. Put meridian.iso, or all of its parts and meridian.iso.sha256, next to this script, or pass -Iso."
+    }
+    $sum, $count = (Get-Content -LiteralPath $sums -TotalCount 1).Trim() -split '\s+'
+    if (Test-Path -LiteralPath $whole) {
+        Write-Host 'Checking meridian.iso.'
+        if ((Get-FileHash -LiteralPath $whole -Algorithm SHA256).Hash -eq $sum) { return $whole }
+    }
+    if ($parts.Count -ne [int]$count) { throw "Found $($parts.Count) of the $count parts of meridian.iso in $here. Put all of them there, and no older ones, and run this again." }
+    Write-Host "Joining the $count parts of meridian.iso. This happens once."
+    $new = "$whole.new"; $out = [IO.File]::Create($new)
+    try { foreach ($p in $parts) { $in = [IO.File]::OpenRead($p.FullName); try { $in.CopyTo($out, 4MB) } finally { $in.Dispose() } } } finally { $out.Dispose() }
+    if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $sum) { Remove-Item -LiteralPath $new; throw 'The parts of meridian.iso are damaged or do not belong together. Download them again.' }
+    try { Move-Item -LiteralPath $new -Destination $whole -Force } catch { throw "The older meridian.iso could not be replaced. Shut down the machine that uses it, then run this again. ($($_.Exception.Message))" }
+    return $whole
+}
+
 $pipe = "meridian-$($Name -replace '[^A-Za-z0-9]', '')"
 $vm = Get-VM -Name $Name -ErrorAction SilentlyContinue
+if ($Upgrade -and -not $vm) { throw "There is no machine called '$Name' to upgrade. Leave out -Upgrade to make one, or give its name with -Name." }
+if ($Upgrade) {
+    if ($vm.State -ne 'Off') { throw "Shut Meridian down first: its menu at the top left, Shut Down. '$Name' is $($vm.State) at the moment." }
+    $Iso = Get-Disc
+    $dvd = Get-VMDvdDrive -VMName $Name | Select-Object -First 1
+    if ($dvd) { Set-VMDvdDrive -VMName $Name -ControllerNumber $dvd.ControllerNumber -ControllerLocation $dvd.ControllerLocation -Path $Iso } else { Add-VMDvdDrive -VMName $Name -Path $Iso }
+    if ($vm.Generation -eq 2) { Set-VMFirmware -VMName $Name -FirstBootDevice (Get-VMDvdDrive -VMName $Name | Select-Object -First 1) }
+    else { Set-VMBios -VMName $Name -StartupOrder @('CD', 'IDE', 'LegacyNetworkAdapter', 'Floppy') }
+    Write-Host "The new disc is in '$Name'. When Meridian has started, search for `"Install Meridian`", choose the disk and then `"Update, Keep My Files`"." -ForegroundColor Cyan
+    Write-Host 'After that, restart. The disc can stay in: it notices that the disk is up to date and starts it.'
+}
 if ($vm) {
-    Write-Host "Using the existing machine '$Name' with the disc it already has. To try a newer meridian.iso next to it, add another name, for example: -Name Meridian3"
+    if (-not $Upgrade) { Write-Host "Using the existing machine '$Name' with the disc it already has. To put a newer meridian.iso into it, shut it down and add -Upgrade." }
     if ($Lan) { Connect-VMNetworkAdapter -VMName $Name -SwitchName (Get-HomeSwitch) }
 } else {
-    if (-not (Test-Path -LiteralPath $Iso)) {
-        # the disc image is large, so it may come in parts that belong together
-        $parts = @(Get-ChildItem -LiteralPath $here -File | Where-Object { $_.Name -match '^meridian\.iso\.\d{3}$' } | Sort-Object Name)
-        $sums = Join-Path $here 'meridian.iso.sha256'
-        if (-not $parts -or -not (Test-Path -LiteralPath $sums)) { throw "Could not find $Iso. Put meridian.iso, or all of its parts and meridian.iso.sha256, next to this script, or pass -Iso." }
-        $sum, $count = (Get-Content -LiteralPath $sums -TotalCount 1).Trim() -split '\s+'
-        if ($parts.Count -ne [int]$count) { throw "Found $($parts.Count) of the $count parts of meridian.iso in $here. Put all of them there and run this again." }
-        Write-Host "Joining the $count parts of meridian.iso. This happens once."
-        $Iso = Join-Path $here 'meridian.iso'; $new = "$Iso.new"
-        $out = [IO.File]::Create($new)
-        try { foreach ($p in $parts) { $in = [IO.File]::OpenRead($p.FullName); try { $in.CopyTo($out, 4MB) } finally { $in.Dispose() } } } finally { $out.Dispose() }
-        if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $sum) { Remove-Item -LiteralPath $new; throw 'The parts of meridian.iso are damaged or do not belong together. Download them again.' }
-        Move-Item -LiteralPath $new -Destination $Iso
-    }
-    $Iso = (Resolve-Path -LiteralPath $Iso).Path
+    $Iso = Get-Disc
     $folder = Join-Path (Get-VMHost).VirtualHardDiskPath $Name
     $disk = Join-Path $folder "$Name.vhdx"
     if (Test-Path -LiteralPath $disk) { throw "A disk already exists at $disk. Choose another -Name, or move that file away first." }

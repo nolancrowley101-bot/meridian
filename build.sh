@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 if [ "${1:-}" != --fast ]; then scripts/fetch.sh; scripts/build-kernel.sh; scripts/build-base.sh; fi
 cargo build --release
-scripts/build-rootfs.sh
 scripts/build-hardware.sh
+scripts/build-rootfs.sh
 scripts/build-voice.sh
 scripts/build-openclaw.sh
 scripts/build-devtools.sh

@@ -26,6 +26,8 @@ fn sep() -> Item { item("-", "", "") }
 
 #[derive(Clone)]
 pub struct App { pub id: String, pub name: String, pub words: String, exec: String, icon: Option<Rc<Image>> }
+/// Before the disk is open there is nothing but the question for its password.
+fn unlocking() -> bool { static U: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *U.get_or_init(|| std::env::var_os("MERIDIAN_UNLOCK").is_some()) }
 struct Lock { pw: String, err: String, wait: Option<Arc<Mutex<Option<bool>>>> }
 const THUMB: (f32, f32) = (250.0, 156.0);
 impl Shot {
@@ -57,7 +59,7 @@ pub struct Shell {
     pub right: Option<Instant>, shot: Option<Shot>, pub strip: Option<Sid>, pub strip_hot: bool, pub strip_at: Option<Rect>,
     hover: Option<usize>, dock_hover: Option<usize>, bar_hover: Option<usize>, clock: String, date: String, date_short: String, opened: Instant, net: String, batt: Option<(u32, bool)>, polled: Instant, dock_shown: bool, files: Vec<String>, linux_n: usize,
     /// What the machine reports: Wi-Fi, Bluetooth, sound, power. And the volume or brightness that is being shown while it changes.
-    hw: [crate::json::J; 4], osd: Option<(&'static str, f32, Instant)>, woke: String, told: [String; 3],
+    hw: [crate::json::J; 4], osd: Option<(&'static str, f32, Instant)>, woke: String, told: [String; 3], drives: Option<crate::json::J>, backup: String,
     /// Listening to the microphone: 0 not, 1 yes, 2 turning speech into words. The key that is held, and what came out of it.
     hear: u8, pub hold: u32, heard: Arc<Mutex<Option<Result<String, String>>>>,
     log: crate::timeline::Log, pub lesson: Option<super::lesson::Lesson>,
@@ -111,7 +113,7 @@ impl Shell {
     }
     pub fn new() -> Shell {
         Shell { over: Over::None, lock: None, apps: load_apps(), toasts: vec![], past: vec![], hot_btn: None, super_alone: false, binds: HashMap::new(), record: None, bar_shown: false, dock_in: false, dock_since: Instant::now() - Duration::from_secs(9), dock_along: 0.0, corner: 0, drag: None, last_ws: 0, put_away: vec![], load: (0.0, 0.0, 0, 0), pressed: false, last_input: Instant::now(), right: None, shot: None, strip: None, strip_hot: false, strip_at: None, hover: None, dock_hover: None, bar_hover: None, clock: String::new(), date: String::new(), date_short: String::new(),
-            opened: Instant::now(), net: String::new(), batt: None, polled: Instant::now() - Duration::from_secs(9), dock_shown: false, files: vec![], linux_n: 0, watch: watch(), agents: None, hw: Default::default(), osd: None, woke: String::new(), told: Default::default(), hear: 0, hold: 0, heard: Default::default(), log: Default::default(), lesson: None }
+            opened: Instant::now(), net: String::new(), batt: None, polled: Instant::now() - Duration::from_secs(9), dock_shown: false, files: vec![], linux_n: 0, watch: watch(), agents: None, hw: Default::default(), osd: None, woke: String::new(), told: Default::default(), drives: None, backup: String::new(), hear: 0, hold: 0, heard: Default::default(), log: Default::default(), lesson: None }
     }
     pub fn animating(&self) -> bool { (self.opened.elapsed() < Duration::from_millis(140) && !matches!(self.over, Over::None)) || self.toasts.iter().any(|t| { let e = t.t.elapsed().as_millis(); e < 180 || e > 4800 }) }
     pub fn next_tick(&self) -> i32 { if self.hear == 0 && self.osd.is_none() && self.toasts.is_empty() && self.lock.as_ref().is_none_or(|l| l.wait.is_none()) { 1000 } else { 100 } }
@@ -476,11 +478,11 @@ impl Srv {
         // Settings is waiting for a new shortcut: it gets the keys, whatever they do otherwise
         if self.recording() { return false; }
         // the keys for volume, brightness, sleep and power do the same everywhere
-        if let Some(c) = match k { 113 => Some("mute"), 114 => Some("quieter"), 115 => Some("louder"), 224 => Some("darker"), 225 => Some("brighter"), 142 | 0x1ff => Some("sleep"), _ => None } { if k != 0x1ff || self.cfg.on("sleep.lid") { self.command(c); } return true; } if k == 116 && !self.locked() { self.command("ask poweroff"); return true; }
+        if let Some(c) = match k { 113 => Some("mute"), 114 => Some("quieter"), 115 => Some("louder"), 224 => Some("darker"), 225 => Some("brighter"), 142 | 0x1ff => Some("sleep"), _ => None } { if k != 0x1ff || self.cfg.on("sleep.lid") { self.command(c); } return true; } if k == 116 && unlocking() { self.command("power poweroff"); return true; } if k == 116 && !self.locked() { self.command("ask poweroff"); return true; }
         let ch = keys::ch(k, self.mods | if self.caps { keys::LOCK } else { 0 }).filter(|_| self.mods & (keys::CTRL | keys::ALT | keys::SUPER) == 0);
         if let Some(l) = &mut self.sh.lock {
             if l.wait.is_some() { return true; }
-            match k { keys::ENTER | keys::KPENTER => { let r = Arc::new(Mutex::new(None)); l.wait = Some(r.clone()); let pw = std::mem::take(&mut l.pw); std::thread::spawn(move || { let ok = crate::wire::init_call(&format!("auth {pw}")).is_ok() || !std::path::Path::new("/run/init.sock").exists(); *r.lock().unwrap() = Some(ok); }); }
+            match k { keys::ENTER | keys::KPENTER => { let r = Arc::new(Mutex::new(None)); l.wait = Some(r.clone()); let pw = std::mem::take(&mut l.pw); std::thread::spawn(move || { let ok = crate::wire::init_call(&format!("auth {pw}")).is_ok() || !unlocking() && !std::path::Path::new("/run/init.sock").exists(); *r.lock().unwrap() = Some(ok); }); }
                 keys::BACKSPACE => { l.pw.pop(); } keys::ESC => l.pw.clear(), _ => if let Some(c) = ch { l.err.clear(); l.pw.push(c) } }
             self.damage_all(); return true;
         }
@@ -547,7 +549,7 @@ impl Srv {
     }
 
     // ---- actions ----
-    pub fn start_session(&mut self) { if crate::wire::init_call("haspw").as_deref() == Ok("yes") { self.command("lock"); } // starting up, or recovering, never skips the password
+    pub fn start_session(&mut self) { if unlocking() { return self.command("lock"); } if crate::wire::init_call("haspw start").as_deref() == Ok("yes") { self.command("lock"); } // starting up, or recovering, never skips the password
         if !self.cfg.on("welcomed") && std::env::var("MERIDIAN_TEST").is_err() { self.command("launch welcome"); } }
     pub fn locked(&self) -> bool { self.sh.lock.is_some() }
     pub fn notify(&mut self, t: &str, b: &str) { self.notify_with(t, b, "") }
@@ -666,6 +668,11 @@ impl Srv {
     fn machine(&mut self) {
         let st = |n: &str| std::fs::read_to_string(format!("/run/status/{n}")).unwrap_or_default(); let j = |n: &str| crate::json::J::parse(&st(n)).unwrap_or(crate::json::J::Null);
         let new = [j("wifi"), j("bluetooth"), j("sound"), j("power")]; if new != self.sh.hw { if new[1]["ask"] != self.sh.hw[1]["ask"] && !new[1]["ask"].is_null() { self.notify_with("A Bluetooth device wants to connect", "Open Settings to answer.", "launch settings bluetooth"); } self.sh.hw = new; self.damage_bar(); if matches!(self.sh.over, Over::Control) { self.damage_all(); } }
+        let ds = j("drives"); if self.sh.drives.as_ref() != Some(&ds) {
+            let old = self.sh.drives.replace(ds.clone()); if let Some(old) = old { for d in ds.arr() { let o = old.arr().iter().find(|o| o["id"] == d["id"] && o["uuid"] == d["uuid"]); let n = d["name"].str(); if !d["outside"].on() { continue; }
+                if !d["at"].str().is_empty() && o.is_none_or(|o| o["at"].str().is_empty()) { self.notify_with(&format!("“{n}” is connected"), if d["note"].str().is_empty() { "Click to see what is on it." } else { d["note"].str() }, &format!("launch files {}", d["at"].str())); } else if o.is_none() && d["locked"].on() { self.notify_with(&format!("“{n}” is encrypted"), "Click to open it with its password.", &format!("launch files drive:{}", d["id"].str())); } else if d["at"].str().is_empty() && o.is_some_and(|o| !o["at"].str().is_empty()) { self.notify_with(&format!("“{n}” can be taken out"), "Everything on it is safely written.", ""); } } } }
+        // somebody who switched off the other computer for the night does not need to hear about it; somebody without a copy for days does
+        let b = j("backup"); let e = if b["set"].on() && b["auto"].on() && unsafe { libc::time(std::ptr::null_mut()) } - b["last"].int() > 3 * 86400 { b["trouble"].str().to_string() } else { String::new() }; if e != self.sh.backup { self.sh.backup = e.clone(); if !e.is_empty() { self.notify_with("Your files are not being backed up", &e, "launch settings backups"); } }
         let f = |p: &str| std::fs::read_to_string(p).unwrap_or_default().trim().to_string(); let t = [f("/run/new-version"), f("/run/version-failed"), f("/run/version-new")]; if t != self.sh.told { let o = std::mem::replace(&mut self.sh.told, t.clone());
             if !t[0].is_empty() && t[0] != o[0] { self.notify_with(&format!("Meridian {} is here", t[0]), "Click to see what is new.", "launch settings updates"); } if !t[1].is_empty() && t[1] != o[1] { self.notify_with(&format!("Version {} did not start", t[1]), "Meridian went back to the version before it. Your files are untouched.", "launch settings updates"); } if !t[2].is_empty() && t[2] != o[2] { self.notify_with(&format!("Welcome to Meridian {}", t[2]), "The update is done.", "launch settings updates"); } }
         let w = st("woke"); if w != self.sh.woke { let first = self.sh.woke.is_empty() && self.start.elapsed() < Duration::from_secs(8); self.sh.woke = w; if !first { self.be.wake(); self.sh.last_input = Instant::now(); self.damage_all(); } }
@@ -733,7 +740,7 @@ impl Srv {
         if self.sh.osd.is_some_and(|o| o.2.elapsed() > Duration::from_millis(1500)) { self.sh.osd = None; self.damage_all(); }
         if self.sh.toasts.iter().any(|t| t.t.elapsed() > Duration::from_secs(5)) { self.sh.toasts.retain(|t| t.t.elapsed() <= Duration::from_secs(5)); self.damage_all(); }
         let done = self.sh.lock.as_ref().and_then(|l| l.wait.as_ref()).and_then(|w| *w.lock().unwrap());
-        if let Some(ok) = done { if ok { self.sh.lock = None; self.pointer(); } else if let Some(l) = &mut self.sh.lock { l.wait = None; l.err = "That password is not right. Try again.".into(); } self.damage_all(); }
+        if let Some(ok) = done { if ok && unlocking() { std::process::exit(0); } if ok { self.sh.lock = None; self.pointer(); } else if let Some(l) = &mut self.sh.lock { l.wait = None; l.err = "That password is not right. Try again.".into(); } self.damage_all(); }
         if self.logged.elapsed() > Duration::from_millis(900) { self.logged = Instant::now(); self.note_front(); }
         if self.sh.polled.elapsed() > Duration::from_secs(3) {
             self.sh.polled = Instant::now(); unsafe { while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {} }
@@ -932,9 +939,11 @@ impl Srv {
     }
     pub fn draw_lock(&self, cv: &mut Canvas) {
         let Some(l) = &self.sh.lock else { return }; let (w, h) = (cv.w, cv.h); cv.blit(&self.frost, w, h, 0, 0, 0.0, 1.0, true); cv.fill(rect(0.0, 0.0, self.lw, self.lh), 0x40000000); let c = rgb(0xffffff);
-        cv.text_in(rect(0.0, self.lh * 0.16, self.lw, 110.0), Align::Center, 92.0, Weight::Medium, c, self.sh.clock.trim_end_matches([' ', 'A', 'P', 'M'])); cv.text_in(rect(0.0, self.lh * 0.16 + 108.0, self.lw, 30.0), Align::Center, 20.0, Weight::Medium, 0xd8ffffff, &self.sh.date);
+        // the time zone is on the disk, so there is no clock yet
+        if unlocking() { icon(cv, "lock", self.lw / 2.0, self.lh * 0.34, 54.0, c); cv.text_in(rect(0.0, self.lh * 0.34 + 46.0, self.lw, 40.0), Align::Center, 26.0, Weight::Bold, c, "Meridian"); cv.text_in(rect(0.0, self.lh * 0.34 + 88.0, self.lw, 24.0), Align::Center, 15.0, Weight::Regular, 0xccffffff, "The disk of this computer is encrypted."); cv.text_in(rect(0.0, self.lh - 54.0, self.lw, 22.0), Align::Center, 13.0, Weight::Regular, 0x99ffffff, "Forgot the password? Type your recovery key instead."); }
+        else { cv.text_in(rect(0.0, self.lh * 0.16, self.lw, 110.0), Align::Center, 92.0, Weight::Medium, c, self.sh.clock.trim_end_matches([' ', 'A', 'P', 'M'])); cv.text_in(rect(0.0, self.lh * 0.16 + 108.0, self.lw, 30.0), Align::Center, 20.0, Weight::Medium, 0xd8ffffff, &self.sh.date); }
         let r = rect(self.lw / 2.0 - 140.0, self.lh * 0.66, 280.0, 44.0); cv.rrect(r, 22.0, 0x38ffffff); cv.stroke_rrect(r, 22.0, 1.0, 0x40ffffff);
-        if l.wait.is_some() { cv.text_in(r, Align::Center, 14.0, Weight::Regular, 0xccffffff, "Checking…") } else if l.pw.is_empty() { cv.text_in(r, Align::Center, 14.0, Weight::Regular, 0xccffffff, "Enter password to unlock") } else { let n = l.pw.chars().count().min(18) as f32; for i in 0..n as i32 { cv.circle(r.cx() - (n - 1.0) * 6.5 + i as f32 * 13.0, r.cy(), 4.0, c); } }
+        if l.wait.is_some() { cv.text_in(r, Align::Center, 14.0, Weight::Regular, 0xccffffff, if unlocking() { "Opening the disk…" } else { "Checking…" }) } else if l.pw.is_empty() { cv.text_in(r, Align::Center, 14.0, Weight::Regular, 0xccffffff, if unlocking() { "Enter password to start" } else { "Enter password to unlock" }) } else { let n = l.pw.chars().count().min(18) as f32; for i in 0..n as i32 { cv.circle(r.cx() - (n - 1.0) * 6.5 + i as f32 * 13.0, r.cy(), 4.0, c); } }
         let note = if !l.err.is_empty() { l.err.as_str() } else if self.caps { "Caps Lock is on" } else { "" }; cv.text_in(rect(0.0, r.bottom() + 12.0, self.lw, 22.0), Align::Center, 13.5, Weight::Medium, c, note);
     }
 }

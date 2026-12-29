@@ -1,11 +1,14 @@
 //! Meridian userspace. One static binary, many roles: PID 1, service manager, window server, or an app.
 mod agent;
 mod apps;
+mod backup;
 mod calc;
 mod client;
 mod config;
+mod crypt;
 mod dbus;
 mod drivers;
+mod drives;
 mod gfx;
 mod init;
 mod json;
@@ -37,6 +40,8 @@ fn main() {
         Some("manager") => init::manager(),
         Some("server") => server::run(),
         Some("fetch") if a.len() == 4 => if let Err(e) = update::fetcher(&a[2], a[3].parse().unwrap_or(0)) { eprintln!("{e}"); std::process::exit(1) },
+        Some("backup-copy") => backup::copier(&a[2..]),
+        Some("backup-restore") => backup::restorer(&a[2..]),
         Some("agentd") => agent::service::main(),
         Some("openclaw") => agent::claw::cli(&a[2..]),
         Some("agent-room") => agent::room::enter(),

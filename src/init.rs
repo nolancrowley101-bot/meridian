@@ -76,7 +76,11 @@ pub fn pid1() -> ! {
     if crate::update::trying() { unsafe { alarm(300); } }
     loop {
         let s = unsafe { sigwaitinfo(&sig, std::ptr::null_mut()) };
-        if s == SIGALRM { if !Path::new("/run/version-good").exists() { log("the new version did not start properly"); halt(false); } }
+        if s == SIGALRM {
+            // while it waits for the password of the disk, nothing is wrong; the five minutes start when it is open
+            let open = fs::metadata("/run/unlocked").ok().and_then(|m| m.modified().ok()?.elapsed().ok()).map_or(300, |t| t.as_secs());
+            if Path::new("/run/version-good").exists() { } else if Path::new("/run/unlocking").exists() { unsafe { alarm(60); } } else if open < 300 { unsafe { alarm(300 - open as u32); } } else { log("the new version did not start properly"); halt(false); }
+        }
         else if s == SIGCHLD {
             loop {
                 let p = unsafe { waitpid(-1, std::ptr::null_mut(), WNOHANG) };
@@ -128,20 +132,52 @@ pub fn open_data(dev: &str, kind: &str, at: &str) -> bool { mnt(dev, at, kind, l
 fn layer(data: &str) -> (String, String) { if crate::snaps::is_subvolume(&format!("{data}/linux")) { (format!("{data}/linux/up"), format!("{data}/linux/work")) } else { (format!("{data}/linux"), format!("{data}/.linux-work")) } }
 fn mount_data() {
     if !cmdline("meridian.installed") { return; }
+    // the manager was started again: everything is open already
+    if let Ok(d) = fs::read_to_string("/run/data-device") { let (d, lock) = d.split_once(' ').unwrap_or((&d, "")); *crate::update::DATA.lock().unwrap() = d.into(); if lock == "encrypted" { *crate::crypt::OURS.lock().unwrap() = d.into(); } return; }
     // disks can take a moment to appear
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        for d in block_devs() {
-            let dev = format!("/dev/{d}"); let Some(kind) = data_volume(&dev) else { continue };
+        let lock = crate::crypt::find(); let typed = lock.as_ref().map(|d| unlock(d)).unwrap_or_default();
+        for dev in if lock.is_some() { vec![OPEN.to_string()] } else { block_devs().into_iter().map(|d| format!("/dev/{d}")).collect() } {
+            let Some(kind) = data_volume(&dev) else { continue };
             if kind == "ext4" { let _ = Command::new("/sbin/e2fsck").args(["-p", &dev]).stdout(Stdio::null()).status(); }
             if open_data(&dev, kind, "/data") {
-                log(&format!("data volume on {dev}")); *crate::update::DATA.lock().unwrap() = dev; if let Some(e) = crate::snaps::carry_out() { log(&e); }
+                log(&format!("data volume on {dev}")); let part = lock.clone().unwrap_or(dev); let _ = fs::write("/run/data-device", format!("{part}{}", if lock.is_some() { " encrypted" } else { "" }));
+                if let Some(d) = &lock { *crate::crypt::OURS.lock().unwrap() = d.clone(); FRESH.store(true, Relaxed); } *crate::update::DATA.lock().unwrap() = part; if let Some(e) = crate::snaps::carry_out() { log(&e); }
                 let up = layer("/data").0; for (d, t) in [("/data/home", "/home"), (&up, "/linux")] { let _ = fs::create_dir_all(d); let _ = fs::create_dir_all(t); mnt(d, t, "", libc::MS_BIND, ""); }
-                let _ = fs::create_dir_all("/data/etc"); crate::update::arrived(); return;
+                let _ = fs::create_dir_all("/data/etc"); crate::update::arrived();
+                // going back to old settings brings an old password back; the one that opens the disk is the right one
+                if !typed.is_empty() && !crate::crypt::is_recovery(&typed) && (stored().is_none() || !check(&typed)) { let _ = set_password(&typed); } return;
             }
         }
         if Instant::now() > deadline { return log("the data volume was not found"); }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The name of the opened disk.
+const OPEN: &str = "/dev/mapper/meridian";
+/// The password was typed for the disk a moment ago, so the desktop does not ask for it once more.
+static FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The disk is encrypted: ask for the password on a screen of its own, before anything else starts. Returns what was typed.
+fn unlock(dev: &str) -> String {
+    log("waiting for the password of the disk"); let _ = fs::write("/proc/sys/kernel/printk", "3 4 1 3"); quiet_console(); fix_perms();
+    let at = "/run/unlock"; let _ = fs::create_dir_all(at); chown(at, UID); let _ = fs::remove_file("/run/init.sock");
+    let l = UnixListener::bind("/run/init.sock").expect("control socket"); let _ = fs::set_permissions("/run/init.sock", fs::Permissions::from_mode(0o666)); let _ = l.set_nonblocking(true);
+    let start = || { let out = fs::File::create("/run/log/unlock.log").map(Stdio::from).unwrap_or(Stdio::null()); as_user(Command::new("/usr/bin/meridian").arg("server")).env("HOME", at).env("MERIDIAN_UNLOCK", "1").current_dir(at).stdin(Stdio::null()).stdout(Stdio::null()).stderr(out).spawn().ok() };
+    let mut typed: Option<(String, Instant)> = None; let mut screen = start(); let mut looked = Instant::now();
+    loop {
+        let gone = screen.as_mut().is_none_or(|k| !matches!(k.try_wait(), Ok(None)));
+        if let Some((t, since)) = &typed { if gone || since.elapsed() > Duration::from_secs(3) { if let Some(k) = &mut screen { let _ = k.kill(); let _ = k.wait(); } let t = t.clone(); let _ = fs::remove_file("/run/init.sock"); let _ = fs::write("/run/unlocked", ""); let _ = fs::remove_file("/run/unlocking"); log("the disk is open"); return t; } }
+        else if gone { log("the password screen ended; starting it again"); std::thread::sleep(Duration::from_secs(1)); screen = start(); }
+        if looked.elapsed() > Duration::from_millis(500) { looked = Instant::now(); fix_perms(); } // a keyboard may be connected only now
+        let Ok((mut s, _)) = l.accept() else { std::thread::sleep(Duration::from_millis(25)); continue }; let _ = s.set_nonblocking(false);
+        let Some(q) = hear(&mut s) else { continue }; let (cmd, arg) = q.split_once(' ').unwrap_or((q.trim(), ""));
+        let r = match cmd {
+            "auth" => match crate::crypt::open(dev, "meridian", arg) { Ok(Some(_)) => { typed = Some((arg.into(), Instant::now())); Ok(String::new()) } Ok(None) => Err("That password is not right.".into()), Err(e) => Err(e) },
+            "ready" => { let _ = fs::write("/run/unlocking", ""); Ok(String::new()) } "haspw" => Ok("yes".into()), "poweroff" | "reboot" => request(cmd, arg), _ => Err("The disk is locked.".to_string()),
+        };
+        let _ = s.write_all(match r { Ok(v) => format!("ok {v}"), Err(e) => format!("err {e}") }.as_bytes());
     }
 }
 
@@ -191,7 +227,7 @@ fn quiet_console() {
         std::mem::forget(t);
     }
 }
-fn as_user(cmd: &mut Command) -> &mut Command {
+pub fn as_user(cmd: &mut Command) -> &mut Command {
     let env = [("HOME", "/home/user"), ("USER", "user"), ("LOGNAME", "user"), ("SHELL", "/bin/sh"), ("XDG_RUNTIME_DIR", "/run/user"), ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/linux/.commands"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")];
     cmd.env_clear().envs(env).current_dir("/home/user");
     unsafe { cmd.pre_exec(|| { libc::setgroups(0, std::ptr::null()); if libc::setgid(UID) != 0 || libc::setuid(UID) != 0 { return Err(std::io::Error::last_os_error()); } Ok(()) }) }
@@ -288,6 +324,7 @@ pub fn manager() -> ! {
             std::thread::sleep(Duration::from_secs(1));
         });
     }
+    std::thread::spawn(crate::drives::watch); std::thread::spawn(crate::backup::daily);
     std::thread::spawn(session);
     std::thread::spawn(agents);
     if crate::update::installed() { std::thread::spawn(crate::update::watch); std::thread::spawn(crate::snaps::daily); }
@@ -301,14 +338,18 @@ pub fn manager() -> ! {
     std::process::exit(1)
 }
 
-fn serve(mut s: UnixStream) {
+/// What a program of the desktop user, or of root, has to say.
+fn hear(s: &mut UnixStream) -> Option<String> {
     let mut cr: libc::ucred = unsafe { std::mem::zeroed() };
     let mut n = std::mem::size_of_val(&cr) as libc::socklen_t;
     unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cr as *mut _ as _, &mut n); }
-    if cr.uid != 0 && cr.uid != UID { let _ = s.write_all(b"err Not allowed."); return; }
+    if cr.uid != 0 && cr.uid != UID { let _ = s.write_all(b"err Not allowed."); return None; }
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let mut q = String::new();
-    if (&mut s).take(4096).read_to_string(&mut q).is_err() { return; }
+    s.take(4096).read_to_string(&mut q).ok()?; Some(q)
+}
+fn serve(mut s: UnixStream) {
+    let Some(q) = hear(&mut s) else { return };
     let (cmd, arg) = q.split_once(' ').unwrap_or((q.trim(), ""));
     let r = request(cmd, arg);
     let _ = s.write_all(match r { Ok(v) => format!("ok {v}"), Err(e) => format!("err {e}") }.as_bytes());
@@ -324,8 +365,9 @@ fn stored() -> Option<String> { fs::read_to_string(format!("{}/password", state(
 fn check(pw: &str) -> bool {
     match stored() { None => true, Some(h) => { let ok = hash(pw, &h).is_some_and(|x| x.len() == h.len() && x.bytes().zip(h.bytes()).fold(0, |a, (p, q)| a | (p ^ q)) == 0); if !ok { std::thread::sleep(Duration::from_millis(700)); } ok } }
 }
-fn set_password(new: &str) -> Result<(), String> {
-    let p = format!("{}/password", state()); let _ = fs::create_dir_all(state());
+fn set_password(new: &str) -> Result<(), String> { let _ = fs::create_dir_all(state()); write_password(state(), new) }
+fn write_password(dir: &str, new: &str) -> Result<(), String> {
+    let p = format!("{dir}/password");
     if new.is_empty() { let _ = fs::remove_file(p); return Ok(()); }
     let mut r = [0u8; 12]; fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut r)).map_err(|e| e.to_string())?;
     let salt: String = r.iter().map(|b| b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./"[(b & 63) as usize] as char).collect();
@@ -334,9 +376,12 @@ fn set_password(new: &str) -> Result<(), String> {
     let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600)); Ok(())
 }
 
+/// The recovery key of the disk counts as the password, for somebody who forgot theirs.
+fn by_recovery(typed: &str) -> bool { crate::crypt::is_recovery(typed) && crate::crypt::ours().is_some_and(|d| crate::crypt::check(&d, typed)) }
+
 static JOB: Mutex<(u32, String, bool)> = Mutex::new((0, String::new(), false)); // percent, message, running
 pub fn job(p: u32, m: &str) { let mut j = JOB.lock().unwrap(); j.0 = p; j.1 = m.into(); }
-fn start_job(f: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, String> {
+pub fn start_job(f: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, String> {
     { let mut j = JOB.lock().unwrap(); if j.2 { return Err("Another task is still running.".into()); } *j = (0, "Starting".into(), true); }
     std::thread::spawn(move || { let r = f(); let mut j = JOB.lock().unwrap(); match r { Ok(m) => { j.0 = 100; j.1 = m } Err(e) => { log(&e); j.0 = 101; j.1 = e } } j.2 = false; });
     Ok(String::new())
@@ -354,10 +399,17 @@ fn request(cmd: &str, arg: &str) -> Result<String, String> {
         "bluetooth" => crate::services::blue_call(arg.trim()),
         "sound" => crate::services::sound_call(arg.trim()),
         "mic" => crate::services::mic(arg.trim()),
-        "auth" => if check(arg) { Ok(String::new()) } else { Err("That password is not right.".into()) },
+        "auth" => if check(arg) || by_recovery(arg) { Ok(String::new()) } else { Err("That password is not right.".into()) },
         "ready" => { settled(); log(&format!("desktop ready: {}", arg.chars().filter(|c| !c.is_control()).take(300).collect::<String>())); Ok(String::new()) }
+        "haspw" if arg == "start" && FRESH.swap(false, Relaxed) => Ok("no".into()),
         "haspw" => Ok(if stored().is_some() { "yes" } else { "no" }.into()),
-        "passwd" => { let (o, n) = arg.split_once('\n').ok_or("Bad request.")?; if !check(o) { return Err("The current password is not right.".into()); } set_password(n).map(|_| String::new()) }
+        "passwd" => {
+            let (o, n) = arg.split_once('\n').ok_or("Bad request.")?; if !check(o) && !by_recovery(o) { return Err("The current password is not right.".into()); }
+            if let Some(d) = crate::crypt::ours() { if n.chars().count() < crate::crypt::SHORTEST { return Err(if n.is_empty() { "This computer's disk is encrypted, so it needs a password.".into() } else { format!("The password also opens the disk, so it needs at least {} characters.", crate::crypt::SHORTEST) }); } crate::crypt::change(&d, o, n)?; }
+            set_password(n).map(|_| String::new())
+        }
+        "encrypted" => Ok(if crate::crypt::ours().is_some() { "yes" } else { "no" }.into()),
+        "recovery" => crate::crypt::renew(&crate::crypt::ours().ok_or("This disk is not encrypted.")?, arg),
         "hostname" => {
             let h = arg.trim();
             if h.is_empty() || h.len() > 40 || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') || h.starts_with('-') { return Err("Use letters, numbers and hyphens only.".into()); }
@@ -368,6 +420,8 @@ fn request(cmd: &str, arg: &str) -> Result<String, String> {
         "agentkey" => { let (n, k) = arg.trim_end_matches('\n').split_once(' ').unwrap_or((arg.trim(), "")); set_agent_key(n, k.trim()).map(|_| String::new()) }
         "agents" if arg == "restart" => { match AGENTS.lock().unwrap().as_ref() { Some((_, p)) => { unsafe { libc::kill(*p as i32, libc::SIGKILL); } Ok(String::new()) } None => Ok(String::new()) } }
         "disks" => Ok(disks()),
+        "drive" => { let (op, a) = arg.split_once(' ').unwrap_or((arg, "")); let (id, pw) = a.split_once('\n').unwrap_or((a, "")); match op { "open" => crate::drives::open(id.trim(), pw), "eject" => crate::drives::eject(id.trim()).map(|_| String::new()), _ => Err("Unknown request.".into()) } }
+        "backup" => crate::backup::call(arg),
         "update" => match arg.trim() { "" | "status" => Ok(crate::update::status()), "check" => start_job(|| { job(20, "Asking for new versions"); crate::update::check().map(|_| "Done".into()) }), "get" => start_job(crate::update::apply), "previous" => crate::update::previous().map(|_| String::new()), _ => Err("Unknown request.".into()) },
         "snap" => {
             let (op, a) = arg.trim().split_once(' ').unwrap_or((arg.trim(), "")); use crate::snaps::*;
@@ -377,8 +431,8 @@ fn request(cmd: &str, arg: &str) -> Result<String, String> {
                 "remove" => remove(a.trim()).map(|_| String::new()), "back" => { let (id, w) = a.trim().split_once(' ').ok_or("Choose what should go back.")?; plan(id, w).map(|_| String::new()) } _ => Err("Unknown request.".into())
             }
         }
-        "job" => { let j = JOB.lock().unwrap(); Ok(format!("{} {}", j.0, j.1)) }
-        "install" => { let (d, keep) = arg.trim().split_once(' ').unwrap_or((arg.trim(), "")); let (d, keep) = (d.to_string(), keep == "keep"); start_job(move || install(&d, keep)) }
+        "job" => { let mut j = JOB.lock().unwrap(); let r = format!("{} {}", j.0, j.1); if let (100, Some((a, _))) = (j.0, j.1.split_once('\n')) { j.1 = a.into(); } Ok(r) } // a recovery key is told once
+        "install" => { let (a, pw) = arg.split_once('\n').unwrap_or((arg, "")); let (d, how) = a.trim().split_once(' ').unwrap_or((a.trim(), "")); let (d, how, pw) = (d.to_string(), how.to_string(), pw.to_string()); start_job(move || install(&d, &how, &pw)) }
         "pkg" => {
             let w: Vec<String> = arg.split_whitespace().map(String::from).collect();
             if w.len() < 2 || !["add", "del"].contains(&w[0].as_str()) || !w[1..].iter().all(|p| p.starts_with(|c: char| c.is_ascii_alphanumeric()) && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c))) { return Err("Unknown package request.".into()); }
@@ -396,7 +450,7 @@ fn request(cmd: &str, arg: &str) -> Result<String, String> {
 
 pub fn sys(d: &str, f: &str) -> String { fs::read_to_string(format!("/sys/class/block/{d}/{f}")).unwrap_or_default().trim().into() }
 /// The disk holding the live medium, so it is never offered as an install target.
-fn live_medium() -> Option<(String, String)> {
+pub fn live_medium() -> Option<(String, String)> {
     use std::os::unix::fs::FileExt;
     for d in block_devs() {
         let Ok(f) = fs::File::open(format!("/dev/{d}")) else { continue };
@@ -414,22 +468,29 @@ fn targets() -> Vec<(String, u64, String)> {
         .map(|d| { let s = sys(&d, "size").parse::<u64>().unwrap_or(0) * 512; let m = sys(&d, "device/model"); (d, s, m) }).filter(|d| d.1 >= 8 << 30).collect()
 }
 fn part(disk: &str, n: u32) -> String { if disk.ends_with(|c: char| c.is_ascii_digit()) { format!("/dev/{disk}p{n}") } else { format!("/dev/{disk}{n}") } }
-fn disks() -> String { targets().iter().map(|(d, s, m)| format!("{d}\t{s}\t{m}\t{}\n", data_volume(&part(d, 3)).unwrap_or(""))).collect() }
+fn disks() -> String { targets().iter().map(|(d, s, m)| format!("{d}\t{s}\t{m}\t{}\n", data_volume(&part(d, 3)).unwrap_or(if locked(&part(d, 3)) { "encrypted" } else { "" }))).collect() }
+fn locked(dev: &str) -> bool { crate::crypt::volume(dev).is_some_and(|v| v.0 == crate::crypt::DISK) }
+/// Whether something on the disk is in use: mounted, or opened with its password.
+fn busy(disk: &str) -> bool {
+    fs::read_to_string("/proc/mounts").unwrap_or_default().lines().any(|l| l.starts_with(&format!("/dev/{disk}")))
+        || block_devs().iter().filter(|d| d.starts_with(disk)).any(|d| fs::read_dir(format!("/sys/class/block/{d}/holders")).is_ok_and(|mut h| h.next().is_some()))
+}
 /// Programs from the hardware image run with that image as their root.
 pub fn hw(cmd: &str, args: &[&str]) -> Result<String, String> { run("/bin/busybox", &[&["chroot", "/usr/lib/hardware", cmd], args].concat()).map_err(|e| e.replacen("busybox", cmd, 1)) }
 
-/// Puts Meridian on a disk. With `keep`, the disk already has it, and only the system is replaced.
-fn install(disk: &str, keep: bool) -> Result<String, String> {
+/// Puts Meridian on a disk. `how` is "keep" when the disk already has it and only the system is replaced, or "encrypt".
+fn install(disk: &str, how: &str, pw: &str) -> Result<String, String> {
     use std::io::{Seek, SeekFrom};
     let (_, size, _) = targets().into_iter().find(|t| t.0 == disk).ok_or("That disk is not available.")?;
-    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
-    if mounts.lines().any(|l| l.starts_with(&format!("/dev/{disk}"))) { return Err("That disk is in use.".into()); }
+    let _held = crate::drives::hold(disk)?; let (keep, encrypt) = (how == "keep", how == "encrypt"); if busy(disk) { return Err("That disk is in use.".into()); } if encrypt && pw.chars().count() < crate::crypt::SHORTEST { return Err(format!("The password needs at least {} characters.", crate::crypt::SHORTEST)); }
     let (iso, _) = live_medium().ok_or("The install medium was not found. Keep the USB stick or disc connected.")?;
-    let e = |e: std::io::Error| e.to_string(); let p = |n: u32| part(disk, n); let old = data_volume(&p(3)); if keep && old.is_none() { return Err("There is no Meridian on that disk.".into()); }
+    let e = |e: std::io::Error| e.to_string(); let p = |n: u32| part(disk, n); const NEW: &str = "meridian-new";
+    let open = |pw: &str| crate::crypt::open(&p(3), NEW, pw)?.ok_or("That password is not right.".to_string()); let mut vol = p(3); if keep && locked(&vol) { job(3, "Opening the disk"); vol = open(pw)?; }
+    let old = data_volume(&vol); if keep && old.is_none() { crate::crypt::close(NEW); return Err("There is no Meridian on that disk.".into()); }
     job(5, "Reading the install medium");
-    if !mnt(&iso, "/run/live", "iso9660", libc::MS_RDONLY, "") { return Err("The install medium could not be read.".into()); }
-    let undo = |r: Result<String, String>| { for m in ["/run/target/esp", "/run/target/data", "/run/live"] { unsafe { libc::umount(c(m).as_ptr()); } } r };
-    let go = || -> Result<String, String> {
+    let undo = |r: Result<String, String>| { for m in ["/run/target/esp", "/run/target/data", "/run/live"] { unsafe { libc::umount(c(m).as_ptr()); } } if encrypt || locked(&p(3)) { crate::crypt::close(NEW); } r };
+    if !mnt(&iso, "/run/live", "iso9660", libc::MS_RDONLY, "") { return undo(Err("The install medium could not be read.".into())); }
+    let mut go = || -> Result<String, String> {
         let boot = fs::read("/run/live/boot/install/boot.img").map_err(e)?;
         let mut core = fs::read("/run/live/boot/install/core.img").map_err(e)?;
         job(10, if keep { "Replacing the boot loader" } else { "Partitioning the disk" });
@@ -447,9 +508,10 @@ fn install(disk: &str, keep: bool) -> Result<String, String> {
         if !keep && unsafe { libc::ioctl(f.as_raw_fd(), 0x125F as _) } != 0 { return Err("The disk is busy. Restart and try again.".into()); }
         drop(f);
         let t = Instant::now(); while !Path::new(&p(3)).exists() { if t.elapsed() > Duration::from_secs(10) { return Err("The new partitions did not appear.".into()); } std::thread::sleep(Duration::from_millis(100)); }
-        if !keep { job(15, "Formatting"); run("/bin/busybox", &["mkfs.vfat", "-n", "MERIDIANESP", &p(2)])?; hw("mkfs.btrfs", &["-q", "-f", "-L", LABEL, &p(3)])?; }
+        let recovery = if encrypt { job(13, "Encrypting the disk"); let k = crate::crypt::recovery_key(); crate::crypt::format(&p(3), crate::crypt::DISK, pw, &k)?; vol = open(pw)?; k } else { String::new() };
+        if !keep { job(15, "Formatting"); run("/bin/busybox", &["mkfs.vfat", "-n", "MERIDIANESP", &p(2)])?; hw("mkfs.btrfs", &["-q", "-f", "-L", LABEL, &vol])?; }
         let kind = if keep { old.unwrap() } else { "btrfs" }; let d = "/run/target/data";
-        if !mnt(&p(2), "/run/target/esp", "vfat", 0, "") || !open_data(&p(3), kind, d) { return Err("The volumes on the disk could not be opened.".into()); }
+        if !mnt(&p(2), "/run/target/esp", "vfat", 0, "") || !open_data(&vol, kind, d) { return Err("The volumes on the disk could not be opened.".into()); }
         if !keep { for x in ["home", "etc", "linux", "agents"] { crate::snaps::create(&format!("{d}/{x}"))?; } }
         let m = "/run/target/esp/meridian"; for x in ["EFI/BOOT", "meridian"] { fs::create_dir_all(format!("/run/target/esp/{x}")).map_err(e)?; }
         // the images come first: until the boot volume is changed, an older system on this disk still starts
@@ -469,12 +531,13 @@ fn install(disk: &str, keep: bool) -> Result<String, String> {
             for x in ["password", "hostname", "agent-keys", "wifi", "bluetooth"] { if Path::new(&format!("/etc/meridian/{x}")).exists() { run("/bin/busybox", &["cp", "-a", &format!("/etc/meridian/{x}"), &format!("{d}/etc/")])?; } }
             if Path::new("/data/agents").exists() { run("/bin/busybox", &["cp", "-a", "/data/agents/.", &format!("{d}/agents/")])?; marks(Path::new("/data/agents"), Path::new(&format!("{d}/agents")), 0); chown(&format!("{d}/agents"), UID); let _ = fs::set_permissions(format!("{d}/agents"), fs::Permissions::from_mode(0o700)); }
         }
+        if encrypt { write_password(&format!("{d}/etc"), pw)?; }
         let _ = fs::remove_file(format!("{d}/etc/update-pending")); fs::write(format!("{d}/.meridian"), "2\n").map_err(e)?;
         job(95, "Finishing");
         unsafe { libc::sync(); }
-        Ok("Meridian is installed.".into())
+        Ok(format!("Meridian is installed.{}{recovery}", if encrypt { "\n" } else { "" }))
     };
-    undo(go())
+    let r = go(); undo(r)
 }
 
 /// Agents' unreviewed changes are overlay layers, which mark replaced folders with attributes that `cp` leaves behind.

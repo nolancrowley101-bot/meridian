@@ -8,10 +8,13 @@ AI agents are part of the system: they get tasks, files, apps and a desktop of t
 asks you for permission and shows you what changed. Agents can use your Claude or ChatGPT subscription. You can follow and control
 them from your phone, on a website this computer hosts.
 
+It updates itself and can go back, keeps a timeline if you want one, learns jobs you show it, builds small apps on request,
+listens when you hold two keys, encrypts its disk and backs up your files.
+
 Developer tools are installed: Python, Java, Node.js, C and C++, Git, Claude Code, Codex, Firefox and more.
 
-The disc image is about 881 MB and starts on both BIOS and UEFI computers. The developer tools are 713 MB of that, OpenClaw and
-Node.js 147 MB, and Meridian itself with its kernel the rest.
+The disc image is about 1.2 GB and starts on both BIOS and UEFI computers. The developer tools are 713 MB of that, drivers and firmware
+for real computers 225 MB, OpenClaw and Node.js 147 MB, speech recognition 64 MB, and Meridian itself with its kernel the rest.
 
 ## Try it in Hyper-V
 
@@ -29,12 +32,21 @@ If the picture is wrong, choose "Start Meridian with basic graphics" in the star
 
 To set it up by hand instead: generation 2, **Secure Boot off**, 4 GB of memory or more (8 GB for Java, Firefox and agents at the same time), the ISO as a DVD drive that starts first.
 
+**Already have a machine with an older Meridian?** Put the new files next to the script, shut Meridian down, and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Start-Meridian.ps1 -Upgrade
+```
+
+That puts the new disc in. In Meridian, search for "Install Meridian", choose the disk, then "Update, Keep My Files". From 0.2.0 on,
+new versions arrive by themselves and need no disc.
+
 The machine is on Hyper-V's own network, which only the PC can see. To open its agent website from a phone at home, add `-Lan`, for a
 new or an existing machine. It uses Hyper-V's external switch, or makes one, which interrupts the PC's network for a few seconds.
 Without `-Lan`, choose Everywhere in Meridian instead.
 
 Started from the disc, nothing is kept after shutdown, and everything you save or install takes up memory. Search for "Install Meridian" in the launcher to install it.
-Afterwards, eject the disc before restarting (in the Hyper-V window: Media, DVD Drive, Eject), or it starts from the disc again.
+The disc can stay in: once the disk has the same version, the start menu picks the disk by itself.
 The disk needs at least 8 GB. **Installing erases the whole disk you choose.** Use a virtual machine or a spare computer.
 
 ## Agents
@@ -80,6 +92,22 @@ own commands and files cannot reach it. Their own tools for commands and files a
 An AI model can still be wrong or be misled by something it reads. What it looks at is sent to the service you chose.
 Look at changes before you keep them.
 
+**Teams.** For a large job, choose "A Team" when you give the task. One agent plans and puts cards on a board, several others work on them
+at the same time in one shared folder. You can watch, move cards, add your own or have one done again, also from the phone. A team
+uses several times as much of your AI plan as one agent.
+
+**Teach by showing.** Choose "Teach by Showing" in the Agents app and do a job once, saying what matters if you like. Your agent turns it into a
+written lesson that you can read and change, and repeats it by hand or at set times. It works with its own tools on its own desktop, so
+it does not have your browser's sign-ins.
+
+**Apps on request.** Describe a small app under "Apps" in the Agents app. Your agent writes it, tries it out, and it lands in the launcher and dock. It
+runs in a closed room of its own: no files except the ones you give it, and no internet unless you allow an address.
+
+**Talk to it.** Hold **Super+V** and speak. What you say is turned into text on this computer, not by a service, and you see it before it is sent.
+
+**Timeline.** "The notes I had open on Tuesday" finds them again. It is off until you turn it on in Settings, Agents. It keeps what windows
+were open and the text in them on this computer only, and leaves out private windows, password fields and the apps you name.
+
 **Helpers and schedules.** An agent can split its work among helpers, which share its room. You can also ask for something
 at a set time, such as "every morning at 8, summarize my notes". You approve each new schedule once. When it is due, it shows
 up as a task of its own, with the same rules.
@@ -108,8 +136,9 @@ Settings, Phone (or the last step of the setup) turns on a website that this com
 | Everywhere | Phones in any place, through a free Cloudflare tunnel that needs no account and no router settings |
 
 Scan the code on the screen with the phone's camera to connect it. Then you can start tasks and send photos, read along, answer questions and
-permissions, stop agents, keep or discard their changes, and see and use an agent's screen. The phone controls agents and their
-desktops, not your own desktop, and it cannot change settings, read keys or connect other phones.
+permissions, stop agents, keep or discard their changes, and see and use an agent's screen. It also sends files to the computer and
+fetches the ones you choose there, shares the clipboard, takes spoken tasks, and gets notifications (they need Everywhere, because
+phones only allow them for pages with a certificate). The phone controls agents and their desktops, not your own desktop, and it cannot change settings, read keys or connect other phones.
 
 How it is protected:
 
@@ -122,6 +151,27 @@ How it is protected:
   phone's page shows the current one while you are at home.
 
 The port is the preference `web.port`.
+
+## Updates, snapshots, encryption and backups
+
+**Updates.** Meridian looks for a new version once a day; Settings, Updates & Undo shows what is new and prepares it while you work. The new
+version sits next to the old one and is tried once. If its desktop does not come up, the next start uses the old one again.
+Updates come from this repository's releases, over an encrypted connection, and every file is checked against the list in the release. So
+whoever controls the GitHub account controls the updates: protect it with two-factor sign-in. The AI tools come from their makers.
+
+**Snapshots** of files, settings and programs are kept every day, before updates and before an agent's changes are kept. Look inside one, or
+go back to it. They are on the same disk, so they are not a backup.
+
+**Encryption** is a choice while installing. The disk then opens with a password at the start, or with a recovery key you get once. Without
+either, nobody can read it, and nobody can help you. An installed disk cannot be encrypted later. The start files are not
+protected against somebody who can change the disk and give it back to you. Bluetooth keyboards do not work on that first screen.
+
+**Backups** are off until you choose a place in Settings, Backups: a USB drive, or a shared folder on a Windows PC, a Mac or a network drive. Your
+files are copied there once a day as ordinary files. What you changed or deleted stays in a folder "Older" for 30 days. Anybody who has the
+drive can read them, unless you let Meridian erase and encrypt the drive. "Put Everything Back" returns it all, also on a new computer.
+Passwords, keys and what agents remember are not copied.
+
+**Drives.** USB sticks and cards open by themselves and appear in Files (FAT, exFAT, NTFS, ext4, Btrfs and LUKS). Click the arrow before pulling one out. Agents do not see them.
 
 ## Developer tools
 
@@ -146,7 +196,7 @@ contains it for yourself instead of passing it on. Neither updates itself here.
 
 ## What was written for Meridian
 
-About 9,100 lines of Rust in `src/`, with outside libraries for two things: `libc`, the bindings for system calls, and `rustls` with its
+About 12,100 lines of Rust in `src/`, with outside libraries for two things: `libc`, the bindings for system calls, and `rustls` with its
 `aws-lc-rs`, which encrypt connections. Those are a deliberate exception: home-made encryption is not safe. The phone's page in `src/agent/web/`
 has to bring its own ChaCha20-Poly1305 (RFC 8439), because browsers keep theirs from pages without a certificate; the tests check it against others.
 
@@ -159,6 +209,9 @@ has to bring its own ChaCha20-Poly1305 (RFC 8439), because browsers keep theirs 
 | Agents | `src/agent/` | The agent service, closed rooms, permissions, file review, tools, MCP and the `agent` command |
 | Agents on the phone | `src/agent/web.rs`, `src/agent/web/` | The web server, and the page it serves |
 | OpenClaw's side | `openclaw/plugin/` | A small plugin that hands every action to the agent service |
+| Updates and snapshots | `src/update.rs`, `src/snaps.rs` | Two versions side by side, trying a new one once, Btrfs snapshots |
+| Encryption, drives, backups | `src/crypt.rs`, `src/drives.rs`, `src/backup.rs` | Opens the disk at the start, notices drives, copies files and puts them back |
+| Real hardware | `src/drivers.rs`, `src/services.rs`, `src/dbus.rs` | Finds drivers, and runs Wi-Fi, Bluetooth, sound and sleep |
 | App toolkit | `src/client/` | The controls every built-in app uses |
 | Apps | `src/apps/` | Agents, Files, Terminal, Editor, Photos, Calculator, Activity, Software, Settings, Welcome, Installer |
 | Linux apps | `src/linux.rs`, `rootfs/usr/bin/pkg` | Runs Alpine Linux programs in their own separate tree, `/linux` |
@@ -166,7 +219,8 @@ has to bring its own ChaCha20-Poly1305 (RFC 8439), because browsers keep theirs 
 ## What was not
 
 - The **Linux kernel** 6.18.71, compiled from kernel.org source with the options in `kernel/meridian.config`
-- **BusyBox** (command-line tools), **e2fsprogs** (formats and checks disks), **musl** (C library), **GRUB** (starts the kernel)
+- **BusyBox** (command-line tools), **e2fsprogs** and **btrfs-progs** (format and check disks), **cryptsetup** (disk encryption), **musl** (C library), **GRUB** (starts the kernel)
+- For real computers: **wpa_supplicant**, **BlueZ**, **D-Bus**, **PipeWire** and WirePlumber, and the firmware files that makers publish for Linux. Speech is understood by **whisper.cpp**
 - **OpenClaw** 2026.12.22, the agent framework, with the **Node.js** 26 it runs on and its libraries. They are in one read-only
   file, `openclaw.img`, with their licences inside under `/licenses`. Exact versions and checksums are in `openclaw/package-lock.json`
 - The **developer tools**: packages of [Alpine Linux](https://alpinelinux.org) 3.25, in a tree of their own that Meridian does not need
@@ -201,13 +255,14 @@ hotkey.1 = super+shift+b exec linux-run firefox --private-window
 - Agents were tested with a stand-in for the AI services, in QEMU. They have not been used with a real key or a real subscription yet.
 - The website was tested with a phone-sized browser and a stand-in for the tunnel, not yet with a real phone or a real tunnel.
 - Connecting OpenClaw to chat apps is possible but was not tried. OpenClaw is updated only with a new version of Meridian.
-- No Wi-Fi, Bluetooth, sound controls, printing, sleep or battery tuning. Wired and virtual networks only.
+- **Wi-Fi, Bluetooth, sound and sleep were never tried on a real computer**, only with stand-ins in QEMU. A virtual machine does not have most of them. No printing.
+- Teaching, apps on request and teams were tested with the stand-in for the AI services, too.
 - No graphics acceleration, so video, 3D and very large screens will be slow. One screen at a time.
 - US keyboard layout and English only. Pictures in PNG only.
 - No dragging files between apps, no screen reader support.
 - Older X11-only programs will not run, and neither do windows made with Java's Swing or AWT; Wayland programs do. Firefox, Mousepad and Foot were tried. Apps marked "untested" in Software were not.
 - Ready-made programs built for Ubuntu and similar systems often do not run, because Alpine Linux uses another C library. Their source, or a package from Software, does.
-- Secure Boot must be off. Disks are not encrypted. There is one user account and no automatic updates.
+- Secure Boot must be off. There is one user account.
 - This is a young system that nobody else has reviewed for security. Do not keep anything important on it.
 
 ## Build it

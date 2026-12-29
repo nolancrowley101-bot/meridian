@@ -27,6 +27,9 @@ fn copy(from: &str, to: &str, frozen: bool) -> Result<(), String> {
     a[..8].copy_from_slice(&(f.as_raw_fd() as i64).to_ne_bytes()); a[16..24].copy_from_slice(&(if frozen { 2u64 } else { 0 }).to_ne_bytes()); a[56..56 + n.len()].copy_from_slice(n.as_bytes());
     ioctl(d, 0x50009417, &a)
 }
+/// A view that does not change, for as long as somebody needs it.
+pub fn freeze(from: &str, to: &str) -> Result<(), String> { copy(from, to, true) }
+pub fn thaw(p: &str) -> Result<(), String> { if is_subvolume(p) { delete(p) } else { Ok(()) } }
 pub fn there() -> bool { is_subvolume("/data/home") }
 
 #[derive(Clone, Debug, PartialEq)]

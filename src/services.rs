@@ -15,7 +15,7 @@ use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 const STATUS: &str = "/run/status";
-fn report(name: &str, j: &J) { static LAST: Mutex<Option<HashMap<String, String>>> = Mutex::new(None); let s = j.to_string(); let mut g = LAST.lock().unwrap(); let m = g.get_or_insert_with(HashMap::new); if m.get(name) == Some(&s) { return; } let p = format!("{STATUS}/{name}"); if fs::write(format!("{p}.new"), &s).is_ok() && fs::rename(format!("{p}.new"), &p).is_ok() { m.insert(name.into(), s); } }
+pub fn report(name: &str, j: &J) { let _ = fs::create_dir_all(STATUS); static LAST: Mutex<Option<HashMap<String, String>>> = Mutex::new(None); let s = j.to_string(); let mut g = LAST.lock().unwrap(); let m = g.get_or_insert_with(HashMap::new); if m.get(name) == Some(&s) { return; } let p = format!("{STATUS}/{name}"); if fs::write(format!("{p}.new"), &s).is_ok() && fs::rename(format!("{p}.new"), &p).is_ok() { m.insert(name.into(), s); } }
 fn nap(ms: u64) { std::thread::sleep(Duration::from_millis(ms)); }
 /// A program from the hardware image, with that image as its root. `user`: as the desktop user, able to run on time for sound.
 fn service(prog: &str, args: &[&str], user: bool) -> Command {

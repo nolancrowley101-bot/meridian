@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boots an image in QEMU and drives it like a person would. Commands on stdin, one per line:
   sleep N | until <text> [timeout] (serial log) | shot FILE.png | click X Y | dbl X Y | rclick X Y | move X Y | drag X Y X2 Y2
-  key ctrl-c | type TEXT | sh COMMAND (root shell on the serial port; needs the Troubleshoot boot entry) | reset | quit
+  plug NAME FILE | unplug NAME (a USB stick) | key ctrl-c | type TEXT | sh COMMAND (root shell on the serial port; needs the Troubleshoot boot entry) | reset | quit
 Coordinates are for a 1280x800 screen unless --size is given."""
 import argparse, json, os, re, shutil, socket, subprocess, sys, tempfile, time, zlib, struct
 p = argparse.ArgumentParser(); p.add_argument('--iso'); p.add_argument('--disk'); p.add_argument('--sound'); p.add_argument('--direct'); p.add_argument('--uefi', action='store_true'); p.add_argument('--vga', default='virtio-vga'); p.add_argument('--mem', default='2048'); p.add_argument('--size', default='1280x800'); p.add_argument('--name', default='vm'); p.add_argument('--entry', type=int, default=0); p.add_argument('--bus', default='virtio'); p.add_argument('--cpus', default='2'); p.add_argument('--net', default='user'); p.add_argument('--patience', type=float, default=60, help='seconds a command may take'); p.add_argument('--menu', type=float, default=4, help='seconds until the boot menu shows')
@@ -54,7 +54,7 @@ def until(s, t, start=0):
         time.sleep(0.25)
     print(f'[{a.name}] TIMEOUT waiting for "{s}"; serial tail:\n' + text()[-1500:]); return False
 if a.entry:
-    until('executed automatically', 60) if a.iso else time.sleep(a.menu)
+    time.sleep(a.menu)
     for _ in range(a.entry): keys(['down'])
     keys(['ret'])
 n = 0
@@ -77,6 +77,8 @@ for l in sys.stdin:
         for ch in r: keys(['shift', SH[ch]] if ch in SH else ['shift', ch.lower()] if ch.isupper() else [NAMES.get(ch, ch)])
     elif c == 'sh':
         n += 1; s0 = len(text()); ser.sendall(f'{r}; echo END{n}""X\r'.encode()); ok = until(f'END{n}X', a.patience, s0); o = text()[s0:]; print(f'[{a.name}] $ {r}\n' + '\n'.join(x for x in o.replace('\r', '').split('\n')[1:] if f'END{n}X' not in x)[-3500:])
+    elif c == 'plug': who, _, z = r.partition(' '); qmp('blockdev-add', **{'node-name': who, 'driver': 'raw', 'file': {'driver': 'file', 'filename': z}}); qmp('device_add', driver='usb-storage', id=who, drive=who, removable=True)
+    elif c == 'unplug': qmp('device_del', id=r); time.sleep(1.5); qmp('blockdev-del', **{'node-name': r})
     elif c == 'reset': qmp('system_reset')
     elif c == 'wake': print(f'[{a.name}]', qmp('query-status')); qmp('system_wakeup')
     elif c == 'wait-exit':

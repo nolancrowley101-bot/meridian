@@ -3,13 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 B=build R=build/root BIN=build/target/x86_64-unknown-linux-musl/release
-# Alpine's static package tool, trusted keys and CA list, for the optional /linux tree. Fetched over HTTPS from Alpine's current release.
-A=https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64
-mkdir -p $B/dl $B/apk
-get() { local n; n=$(ls $B/dl | grep -E "^$1-[0-9].*\.apk$" | tail -1 || true)
-    if [ -z "$n" ]; then n=$(curl -fsS $A/ | grep -oE "\"$1-[0-9][^\"]*\.apk\"" | tr -d '"' | tail -1); curl -fsS -o "$B/dl/$n" "$A/$n"; fi
-    mkdir -p $B/apk/$1; tar -xzf "$B/dl/$n" -C $B/apk/$1 2>/dev/null; echo "  $n"; }
-for p in apk-tools-static alpine-keys ca-certificates-bundle; do get $p; done
+scripts/get-apk.sh
 rm -rf $R; mkdir -p $R/{bin,sbin,usr/{bin,sbin,libexec,share/pkg},etc/{ssl/certs,meridian,skel},proc,sys,dev,run,tmp,root,home,data,linux,lib}
 chmod 1777 $R/tmp; chmod 700 $R/root
 cp build/busybox $R/bin/; build/busybox --list | while read -r a; do case $a in busybox|init|linuxrc|sudo) ;; *) ln -s busybox $R/bin/$a;; esac; done
@@ -20,6 +14,8 @@ ln -s ../../bin/busybox $R/usr/bin/env
 mkdir -p $R/lib64; for l in ld-musl-x86_64.so.1 libgcompat.so.0; do ln -s /linux/lib/$l $R/lib/$l; done; ln -s /linux/lib/ld-linux-x86-64.so.2 $R/lib64/; printf '/linux/lib\n/linux/usr/local/lib\n/linux/usr/lib\n' > $R/etc/ld-musl-x86_64.path
 cp rootfs/usr/bin/* $R/usr/bin/; cp rootfs/etc/* $R/etc/
 cp $B/apk/apk-tools-static/sbin/apk.static $R/usr/libexec/apk
+# the tool that looks after the keys of an encrypted disk, with its libraries, from the hardware image: it is needed before that image can be opened
+mkdir -p $R/usr/libexec/crypt; python3 -I scripts/libs.py $B/hwroot sbin/cryptsetup $R/usr/libexec/crypt
 cp -rL $B/apk/alpine-keys/usr/share/apk/keys/x86_64 $R/usr/share/pkg/keys
 cp $B/apk/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt $R/etc/ssl/certs/; ln -s certs/ca-certificates.crt $R/etc/ssl/cert.pem
 printf 'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User:/home/user:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n' > $R/etc/passwd

@@ -12,6 +12,7 @@ fi
 echo "drivers.img: $(du -h $B/drivers.img | cut -f1) compressed, $(du -sh $B/modules | cut -f1) unpacked"
 KEY=$(cat scripts/build-hardware.sh hardware/* | sha256sum | cut -c1-16)
 [ "$(cat $B/hardware.key 2>/dev/null)" = "$KEY" ] && [ -f $B/hardware.img ] && { echo "hardware.img: up to date"; exit 0; }
+scripts/get-apk.sh
 R=$B/hwroot; rm -rf $R; mkdir -p $R $B/apkcache; : > $L; trap 'tail -5 $L' ERR
 P=$(grep -v '^#' hardware/packages | tr '\n' ' ')
 apk() { $B/apk/apk-tools-static/sbin/apk.static --root $R --arch x86_64 --keys-dir $B/apk/alpine-keys/usr/share/apk/keys/x86_64 -X $A/main -X $A/community --cache-dir $B/apkcache --no-progress "$@"; }
