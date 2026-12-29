@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-const MAY: [&str; 17] = ["routines", "routine_run", "watch", "new", "say", "retry", "answer", "stop", "stop_all", "set", "changes", "diff", "keep", "discard", "screen", "input", "picture"];
+const MAY: [&str; 19] = ["card", "team_go", "routines", "routine_run", "watch", "new", "say", "retry", "answer", "stop", "stop_all", "set", "changes", "diff", "keep", "discard", "screen", "input", "picture"];
 const MOST: usize = 64; const MOST_EACH: usize = 16; const MOST_PHONES: usize = 12; const BODY: usize = 14 << 20;
 /// Letters that cannot be mistaken for one another. Sixteen of them are 80 random bits.
 const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -167,7 +167,7 @@ fn ask(id: &str, q: &J, gone: &dyn Fn() -> bool) -> Result<J, String> {
         "bye" => { let mut w = web(); w.phones.retain(|p| p.id != id); save(&w)?; Ok(jo! {"ok": true}) }
         "watch" => { let mut j = service::follow(q["id"].str(), q["since"].int().max(0) as u64, gone); if let J::Obj(o) = &mut j { for (k, v) in o.iter_mut() { if k == "items" { if let J::Arr(a) = v { for i in a { let s = i["out"].str(); if s.len() > 4000 { let t = super::work::trim(s, 4000); i.set("out", t); } } } } } } Ok(j) }
         // a phone starts tasks with the rules the user has set on the computer, and may only choose to leave their files out
-        "new" => { let mut n = jo! {"op": "new", "text": q["text"].str(), "pictures": &q["pictures"]}; if q["files"].str() == "none" { n.set("files", "none"); } service::answer(&n) }
+        "new" => { let mut n = jo! {"op": "new", "text": q["text"].str(), "pictures": &q["pictures"], "team": q["team"].on()}; if q["files"].str() == "none" { n.set("files", "none"); } service::answer(&n) }
         "set" => service::answer(&jo! {"op": "set", "id": q["id"].str(), "seen": q["seen"].on(), "title": q["title"].str()}),
         "screen" => { let mut j = service::answer(q)?; use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); j["image"].str().hash(&mut h); let h = format!("{:x}", h.finish()); if h == q["have"].str() { return Ok(jo! {"same": true}); } j.set("hash", h); Ok(j) }
         "input" => service::answer(&jo! {"op": "input", "id": q["id"].str(), "actions": &q["actions"]}),

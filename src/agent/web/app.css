@@ -16,7 +16,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .ib:active { background: var(--press); }
 .main { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 14px 20px; }
 .tabs { display: flex; margin: 10px 14px 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
-.tabs button { flex: 1; height: 38px; border-radius: 9px; font-size: 14.5px; font-weight: 600; color: var(--dim); }
+.tabs button { flex: auto; height: 38px; border-radius: 9px; font-size: 14.5px; font-weight: 600; color: var(--dim); }
 .tabs button.on { background: var(--accent); color: var(--on); }
 .btn { min-height: 46px; padding: 0 18px; border-radius: 12px; font-weight: 600; background: var(--press); }
 .btn:active { opacity: .75; }
@@ -100,3 +100,8 @@ textarea:focus, input[type=text]:focus { border-color: var(--accent); }
 .send.stop svg { fill: currentColor; }
 .ib.rec { background: var(--bad); color: #fff; animation: beat 1.2s ease-in-out infinite alternate; } @keyframes beat { to { opacity: .6; } }
 .item { gap: 12px; } .item > svg { width: 22px; height: 22px; color: var(--accent); flex: none; } .item em { display: block; font-style: normal; font-size: 13.5px; color: var(--dim); } .sheet > .btn.go:first-child { width: 100%; } .sheet textarea { margin-bottom: 10px; }
+
+/* the board of a team */
+.how { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; } .how > div { flex: 1; min-width: 0; } .how b { display: block; font-size: 16px; } .how span { display: block; font-size: 13.5px; color: var(--dim); overflow-wrap: anywhere; } .how .btn { flex: none; padding: 0 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 8px; } .card.asks { border-color: var(--accent); } .card .in { display: flex; align-items: center; } .card .what { flex: 1; min-width: 0; text-align: left; padding: 12px 4px 12px 14px; min-height: 52px; } .card b { display: block; font-size: 15.5px; overflow-wrap: anywhere; }
+.card span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13.5px; color: var(--dim); overflow-wrap: anywhere; margin-top: 2px; } .card.asks span { color: var(--accent); } .card .row { padding: 0 12px 12px; flex-wrap: wrap; }

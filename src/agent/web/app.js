@@ -112,12 +112,12 @@ function start(why) {
 }
 
 function list() {
-  const main = el("div", { class: "main" }), h = el("h1", {}, "Agents", el("small", {}, me.host || "Your computer")), all = btn("Stop All Agents", () => act({ op: "stop_all" }, all), "bad"), w = writer("What should your agent do?", async (t, pics, b) => { const j = await act({ op: "new", text: t, pictures: pics, files: files.checked ? "home" : "none" }, b); if (j) location.hash = "#/t/" + j.id; return !!j; });
-  const files = el("input", { type: "checkbox", checked: about.files !== "none" }); w.node.prepend(el("label", { class: "check" }, files, "May use my files (changes wait for my OK)"));
+  const main = el("div", { class: "main" }), h = el("h1", {}, "Agents", el("small", {}, me.host || "Your computer")), all = btn("Stop All Agents", () => act({ op: "stop_all" }, all), "bad"), w = writer("What should your agent do?", async (t, pics, b) => { const j = await act({ op: "new", text: t, pictures: pics, files: files.checked ? "home" : "none", team: team.checked }, b); if (j) location.hash = "#/t/" + j.id + (team.checked ? "/board" : ""); return !!j; });
+  const files = el("input", { type: "checkbox", checked: about.files !== "none" }); const team = el("input", { type: "checkbox" }); w.node.prepend(el("label", { class: "check" }, files, "May use my files (changes wait for my OK)"), el("label", { class: "check" }, team, "Let a team of agents share the job"));
   page(el("div", { class: "top" }, h, ib("again", "Routines", () => location.hash = "#/again"), ib("files", "Files and clipboard", () => location.hash = "#/files"), ib("menu", "This phone", () => location.hash = "#/me")), main, w.node);
   follow("", j => {
-    const v = j.tasks.sort((a, b) => b.updated - a.updated), is = s => v.filter(t => t.status === s), rest = v.filter(t => t.status !== "asking" && t.status !== "working"); const y = main.scrollTop; main.replaceChildren();
-    const row = t => el("button", { type: "button", class: "task" + (t.status === "asking" ? " asks" : ""), onclick: () => location.hash = "#/t/" + t.id }, el("i", { class: "dot " + (t.status === "done" && !t.seen ? "new" : t.status) }), el("div", {}, el("b", {}, t.title || "Task"), el("span", {}, t.status === "asking" ? t.note || "Needs you" : t.status === "working" ? t.note || "Working" : [t.note, t.changes ? `${t.changes} change${t.changes === 1 ? "" : "s"} to review` : "", when(t.updated)].filter(Boolean).join(" · "))));
+    const v = j.tasks.filter(t => !t.lead).map(t => t.needs ? { ...t, status: "asking" } : t).sort((a, b) => b.updated - a.updated), is = s => v.filter(t => t.status === s), rest = v.filter(t => t.status !== "asking" && t.status !== "working"); const y = main.scrollTop; main.replaceChildren();
+    const row = t => el("button", { type: "button", class: "task" + (t.status === "asking" ? " asks" : ""), onclick: () => location.hash = "#/t/" + t.id + (t.team ? "/board" : "") }, el("i", { class: "dot " + (t.status === "done" && !t.seen ? "new" : t.status) }), el("div", {}, el("b", {}, t.title || "Task"), el("span", {}, t.status === "asking" ? t.note || "Needs you" : t.status === "working" ? t.note || "Working" : [t.note, t.changes ? `${t.changes} change${t.changes === 1 ? "" : "s"} to review` : "", when(t.updated)].filter(Boolean).join(" · "))));
     for (const [n, a] of [["Needs you", is("asking")], ["Working", is("working")], ["Earlier", rest]]) if (a.length) main.append(el("div", { class: "sec" }, n), ...a.map(row)); if (is("asking").length + is("working").length) main.append(el("div", { class: "row" }, all));
     if (!v.length) main.append(el("div", { class: "empty" }, el("img", { src: "/icon.png", alt: "" }), el("h2", {}, "Nothing yet"), el("p", {}, "Write below what you need. Your agent starts on your computer right away."))); main.scrollTop = y; document.title = (is("asking").length ? "(!) " : "") + "Meridian";
   });
@@ -202,9 +202,10 @@ function question(id, a) {
 }
 
 function task(id, tab) {
-  const h = el("h1", {}, "…"), set = t => () => location.replace(`#/t/${id}${t ? "/" + t : ""}`), T = [["", "Conversation"], ["changes", "Changes"], ["screen", "Screen"]], tabs = el("div", { class: "tabs", role: "tablist" }, T.map(([k, n]) => el("button", { type: "button", role: "tab", "aria-selected": k === tab, class: k === tab ? "on" : "", onclick: set(k) }, n)));
-  const top = [el("div", { class: "top" }, ib("back", "All tasks", () => location.hash = "#/"), h), tabs]; const head = m => { h.replaceChildren(m.title || "Task", el("small", {}, m.model || "")); tabs.children[1].textContent = m.changes ? `Changes (${m.changes})` : "Changes"; document.title = (m.status === "asking" ? "(!) " : "") + (m.title || "Meridian"); };
-  if (tab === "changes") return changes(id, top, head); if (tab === "screen") return screen(id, top, head);
+  const h = el("h1", {}, "…"), set = t => () => location.replace(`#/t/${id}${t ? "/" + t : ""}`), tabs = el("div", { class: "tabs", role: "tablist" }); let up = "#/", kind;
+  const show = (m, n) => { const k = m.team ? "team" : m.lead ? "part" : "one"; if (k !== kind) { kind = k; up = m.lead ? `#/t/${m.lead}/board` : "#/"; const T = [["", "Conversation"], ["changes", "Changes"], ["screen", "Screen"]]; if (m.team) T.unshift(["board", "Board"]); if (m.lead) T.splice(1, 1); tabs.replaceChildren(...T.map(([k, n]) => el("button", { type: "button", role: "tab", "aria-selected": k === tab, class: k === tab ? "on" : "", onclick: set(k), "data-tab": k }, n))); } const c = tabs.querySelector("[data-tab=changes]"); if (c) c.textContent = n ? `Changes (${n})` : "Changes"; }; show({ team: tab === "board" }, 0);
+  const top = [el("div", { class: "top" }, ib("back", "Back", () => location.hash = up), h), tabs]; const head = m => { h.replaceChildren(m.title || "Task", el("small", {}, m.model || "")); show(m, m.changes); document.title = (m.status === "asking" ? "(!) " : "") + (m.title || "Meridian"); };
+  if (tab === "board") return board(id, top, head); if (tab === "changes") return changes(id, top, head); if (tab === "screen") return screen(id, top, head);
   const log = el("div"), busy = el("div", { class: "busy", hidden: true }), main = el("div", { class: "main" }, log, busy), nodes = [], w = writer("Write to your agent", async (t, pics, b) => { const ok = !!await act({ op: "say", id, text: t, pictures: pics }, b); if (ok) main.scrollTop = 1e9; return ok; });
   const halt = el("button", { type: "button", class: "send stop", "aria-label": "Stop this agent", onclick: () => act({ op: "stop", id }, halt) }, icon("stop")); w.extra.append(halt); page(...top, main, w.node); let first = true, seen = false;
   follow(id, j => {
@@ -213,6 +214,25 @@ function task(id, tab) {
     const on = j.task.status === "working" || j.task.status === "asking"; w.extra.hidden = !on; busy.hidden = false; busy.replaceChildren(...(j.task.status === "working" ? [el("i", { class: "spin" }), j.task.note || "Working"] : j.task.status === "paused" ? [j.task.note || "Paused", btn("Go On", e => act({ op: "retry", id }, e.target))] : [])); if (j.task.by) w.node.hidden = true;
     if (low) main.scrollTop = 1e9; if (first) requestAnimationFrame(() => main.scrollTop = 1e9); first = false; if (!on && !seen && !j.task.seen) { seen = true; act({ op: "set", id, seen: true }); } if (j.task.status === "asking" && navigator.vibrate) navigator.vibrate(40);
   });
+}
+
+/** The cards of a team. A tap opens the agent that works on a card; the button at its side shows what can be done with it. */
+function board(id, top, head) {
+  const main = el("div", { class: "main" }), w = writer("Add a card to the board", async (t, _, b) => !!await act({ op: "card", id, do: "add", text: t }, b)); w.node.querySelector(".ib").remove(); page(...top, main, w.node); let open = "";
+  const COLS = [["Needs you", ["asking", "stuck"]], ["Doing", ["doing"]], ["To do", ["todo"]], ["Done", ["done"]]]; let last;
+  const draw = m => {
+    last = m; const v = m.cards || [], done = v.filter(c => c.status === "done").length, on = m.status === "working" || m.status === "asking", y = main.scrollTop; main.replaceChildren(el("div", { class: "how" }, on ? el("i", { class: "spin" }) : null, el("div", {}, el("b", {}, v.length ? `${done} of ${v.length} done` : on ? "Making a plan" : "No cards yet"), m.status === "asking" ? el("span", {}, "The agent that leads has a question") : m.note && !/^\d+ of \d+ cards done$/.test(m.note) ? el("span", {}, m.note) : null), m.status === "asking" ? btn("Answer", () => location.replace("#/t/" + id), "go") : on ? btn("Stop", e => act({ op: "stop", id }, e.target), "bad") : done < v.length ? btn("Go On", e => act({ op: "team_go", id }, e.target), "go") : m.changes ? btn("Review", () => location.replace(`#/t/${id}/changes`), "go") : null));
+    if (!v.length) main.append(el("div", { class: "empty" }, el("p", {}, on ? "The agent that leads looks at the job first and splits it into cards. They appear here." : "Add a card below, or ask for a plan in the conversation.")));
+    for (const [n, st] of COLS) { const k = v.filter(c => st.includes(c.status)); if (!k.length) continue; main.append(el("div", { class: "sec" }, `${n} · ${k.length}`)); k.forEach((c, i) => main.append(card(c, i ? k[i - 1] : null))); } main.scrollTop = y;
+  };
+  const card = (c, prev) => {
+    const move = (to, more) => e => act({ op: "card", id, do: "move", card: c.id, to, ...more }, e.target), wait = (c.after || []).map(a => last.cards.find(x => x.id === a && x.status !== "done")).filter(Boolean).map(x => x.title);
+    const sub = { doing: c.now, asking: "Waiting for your answer", stuck: c.note, done: c.result, todo: wait.length ? "After " + wait.join(", ") : c.text }[c.status] || "", tools = [];
+    if (c.status === "todo") { if (prev) tools.push(btn("Move Up", move("todo", { before: prev.id }))); tools.push(btn("Start Now", move("doing"))); } if (c.status === "stuck") tools.push(btn("Go On", move("doing"))); if (c.status === "done") tools.push(btn("Do Again", e => { const t = prompt("What should be different? You can leave this empty."); if (t !== null) move("todo", { text: t })(e); })); else tools.push(btn("Mark as Done", move("done")));
+    tools.push(btn("Delete", e => { if (confirm(`Delete “${c.title}”? What was done to your files stays.`)) act({ op: "card", id, do: "delete", card: c.id }, e.target); }, "bad"));
+    return el("div", { class: "card" + (c.status === "asking" || c.status === "stuck" ? " asks" : "") }, el("div", { class: "in" }, el("button", { type: "button", class: "what", onclick: () => { if (c.task) location.hash = "#/t/" + c.task; else { open = open === c.id ? "" : c.id; draw(last); } } }, el("b", {}, c.title), sub ? el("span", {}, sub.replace(/[*#`\n]+/g, " ").slice(0, 200)) : null), ib("menu", `What to do with ${c.title}`, () => { open = open === c.id ? "" : c.id; draw(last); })), open === c.id ? el("div", { class: "row" }, tools) : null);
+  };
+  follow(id, j => { head(j.task); draw(j.task); });
 }
 
 function changes(id, top, head) {

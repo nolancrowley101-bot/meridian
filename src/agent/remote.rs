@@ -55,7 +55,7 @@ pub fn watch(tell: impl Fn(&J)) {
         let j = super::service::follow("", v, &|| false); let n = j["v"].int().max(0) as u64; if n == v || j["tasks"].is_null() { std::thread::sleep(Duration::from_millis(300)); continue; } v = n;
         let new: std::collections::HashMap<_, _> = j["tasks"].arr().iter().map(|t| (t["id"].str().to_string(), (t["status"].str().to_string(), t["seen"].on()))).collect();
         if let Some(old) = &was { for t in j["tasks"].arr() {
-            let (id, st) = (t["id"].str(), t["status"].str()); let before = old.get(id).map_or("", |o| o.0.as_str()); if before == st { continue; } let title = super::tools::plain(t["title"].str(), 60); let note = super::tools::plain(t["note"].str(), 160);
+            let (id, st) = (t["id"].str(), t["status"].str()); let before = old.get(id).map_or("", |o| o.0.as_str()); if before == st || super::quiet(t) { continue; } let title = super::tools::plain(t["title"].str(), 60); let note = super::tools::plain(t["note"].str(), 160);
             let (h, b) = match st { "asking" => ("Your agent needs you", if note.is_empty() { title } else { format!("{title}: {note}") }), "done" if before == "working" || before == "asking" => ("Your agent is done", match t["changes"].int() { 0 => title, 1 => format!("{title}. 1 change to review."), n => format!("{title}. {n} changes to review.") }), "paused" if before == "working" && !note.is_empty() => ("Your agent stopped", format!("{title}: {note}")), _ => continue };
             tell(&jo! {"title": h, "body": b, "to": format!("/t/{id}"), "tag": id});
         } } was = Some(new);

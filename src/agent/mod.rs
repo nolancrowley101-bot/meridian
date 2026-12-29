@@ -30,4 +30,7 @@ impl Link {
     pub fn ask(&mut self, q: &crate::json::J) -> Result<crate::json::J, String> { self.send(q)?; let j = self.next()?; if j["error"].is_null() { Ok(j) } else { Err(j["error"].str().into()) } }
     pub fn closer(&self) -> Option<std::os::unix::net::UnixStream> { self.s.try_clone().ok() }
 }
+/// Whether news about this task is not worth a notice: a member of a team has finished its card, or the team waits for one
+/// that has told the user about itself already.
+pub fn quiet(t: &crate::json::J) -> bool { let st = t["status"].str(); (st == "done" && !t["lead"].str().is_empty()) || (st == "paused" && t["team"].on() && t["note"].str().starts_with('“')) || (st == "paused" && t["note"].str() == "Stopped.") }
 pub fn ask(q: crate::json::J) -> Result<crate::json::J, String> { Link::open()?.ask(&q) }

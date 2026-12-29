@@ -24,13 +24,15 @@ pub fn serve(cwd: String) -> ! {
 fn act(q: &J, cwd: &str) -> Result<J, String> {
     let s = |k: &str| q[k].str(); let p = || full(s("path"), cwd);
     match s("op") {
-        "run" => run(s("command"), cwd, q["timeout"].int().clamp(1, 3600) as u64, &q["id"]), "read" => read(&p(), q["offset"].int().max(1) as usize, q["limit"].int()),
+        "run" => run(s("command"), cwd, q["timeout"].int().clamp(1, 3600) as u64, &q["id"], s("who")), "read" => read(&p(), q["offset"].int().max(1) as usize, q["limit"].int()),
         "write" => { if let Some(d) = std::path::Path::new(&p()).parent() { std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?; } std::fs::write(p(), s("content")).map_err(|e| format!("{}: {e}", p()))?; Ok(jo! {"text": format!("Wrote {} bytes to {}.", s("content").len(), p())}) }
         "edit" => { let t = std::fs::read_to_string(p()).map_err(|e| format!("{}: {e}", p()))?; let (t, n) = edit(&t, s("old_text"), s("new_text"), q["all"].on())?; std::fs::write(p(), t).map_err(|e| format!("{}: {e}", p()))?; Ok(jo! {"text": format!("Changed {n} place{} in {}.", if n == 1 { "" } else { "s" }, p())}) }
-        "open" => desk(|d| d.open(s("app"), s("argument"))), "look" => desk(|d| d.look(q["picture"].on())), "act" => desk(|d| { for a in q["actions"].arr() { d.act(a)?; } d.settle(1500)?; d.look(q["picture"].on()) }),
+        "open" => desk(s("who"), |d| d.open(s("app"), s("argument"))), "look" => desk(s("who"), |d| d.look(q["picture"].on())), "act" => desk(s("who"), |d| { for a in q["actions"].arr() { d.act(a)?; } d.settle(1500)?; d.look(q["picture"].on()) }),
         "bundle" => bundle(&p()),
         // for the person watching: a picture, without starting a desktop that the agent never used
-        "watch" => match DESK.get() { Some(d) => { let mut d = d.lock().unwrap(); match d.as_mut() { Some(d) => Ok(jo! {"image": d.shot()?}), None => Ok(jo! {}) } } None => Ok(jo! {}) },
+        "watch" => { let d = desks().get(s("who")).cloned(); let Some(d) = d else { return Ok(jo! {}) }; let mut d = d.lock().unwrap_or_else(|e| e.into_inner()); match d.as_mut() { Some(d) => Ok(jo! {"image": d.shot()?}), None => Ok(jo! {}) } }
+        // one member of a team was stopped: end its programs and its desktop, and nobody else's
+        "cancel" => { for (w, p) in RUNS.lock().unwrap_or_else(|e| e.into_inner()).iter() { if w == s("who") { unsafe { libc::kill(-p, libc::SIGKILL); } } } let d = desks().remove(s("who")); drop(d); Ok(jo! {}) }
         o => Err(format!("unknown action {o}")),
     }
 }
@@ -58,12 +60,14 @@ pub fn trim(s: &str, most: usize) -> String {
     if s.len() <= most { return s.into(); } let (mut a, mut b) = (most / 2, s.len() - most / 2); while !s.is_char_boundary(a) { a -= 1 } while !s.is_char_boundary(b) { b += 1 }
     format!("{}\n\n[... {} characters left out ...]\n\n{}", &s[..a], b - a, &s[b..])
 }
-fn run(cmd: &str, cwd: &str, secs: u64, id: &J) -> Result<J, String> {
+/// Commands that are running, and for whom.
+static RUNS: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new());
+fn run(cmd: &str, cwd: &str, secs: u64, id: &J, who: &str) -> Result<J, String> {
     if cmd.trim().is_empty() { return Err("The command is empty.".into()); }
     let mut p = [0; 2]; unsafe { if libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) != 0 { return Err("no pipe".into()); } }
     use std::os::fd::FromRawFd; let (mut r, w) = unsafe { (std::fs::File::from_raw_fd(p[0]), std::fs::File::from_raw_fd(p[1])) };
     let mut k = Command::new("/bin/sh"); k.args(["-c", cmd]).current_dir(cwd).stdin(Stdio::null()).stdout(w.try_clone().map_err(|e| e.to_string())?).stderr(w); unsafe { k.pre_exec(|| { libc::setsid(); Ok(()) }); }
-    let mut ch = k.spawn().map_err(|e| e.to_string())?; drop(k); let t = Instant::now(); let mut out: Vec<u8> = vec![]; let mut tail = vec![]; let mut lost = 0usize; let mut sent = Instant::now(); let mut fresh: Vec<u8> = vec![]; let mut end = None; let mut late = false;
+    let mut ch = k.spawn().map_err(|e| e.to_string())?; drop(k); let pid = ch.id() as i32; RUNS.lock().unwrap_or_else(|e| e.into_inner()).push((who.into(), pid)); let t = Instant::now(); let mut out: Vec<u8> = vec![]; let mut tail = vec![]; let mut lost = 0usize; let mut sent = Instant::now(); let mut fresh: Vec<u8> = vec![]; let mut end = None; let mut late = false;
     loop {
         let more = readable(r.as_raw_fd(), 50); let mut b = [0u8; 65536]; let n = if more { r.read(&mut b).unwrap_or(0) } else { 0 };
         if n > 0 { fresh.extend(&b[..n]); if out.len() < MOST * 2 { out.extend(&b[..n]); } else { tail.extend(&b[..n]); if tail.len() > MOST * 4 { lost += tail.len() - MOST; tail.drain(..tail.len() - MOST); } } }
@@ -73,6 +77,7 @@ fn run(cmd: &str, cwd: &str, secs: u64, id: &J) -> Result<J, String> {
         if let Some((_, at)) = end { if (more && n == 0) || !more || at.elapsed() > Duration::from_millis(500) { break; } } else if more && n == 0 { std::thread::sleep(Duration::from_millis(20)); }
         if end.is_none() && t.elapsed().as_secs() >= secs { late = true; unsafe { libc::kill(-(ch.id() as i32), libc::SIGKILL); } let _ = ch.wait(); break; }
     }
+    RUNS.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.1 != pid);
     if lost > 0 { out.extend(format!("\n[... {lost} bytes left out ...]\n").as_bytes()); } out.extend(&tail);
     let mut o = trim(clean(&String::from_utf8_lossy(&out)).trim_end(), MOST); let code = end.map(|e| { use std::os::unix::process::ExitStatusExt; e.0.code().unwrap_or(128 + e.0.signal().unwrap_or(0)) });
     if late { o += &format!("\n[stopped: it was still running after {secs} seconds]"); } else if let Some(c) = code.filter(|c| *c != 0) { o += &format!("\n[ended with error code {c}]"); } if o.is_empty() { o = "[no output]".into(); }
@@ -99,25 +104,29 @@ pub fn edit(t: &str, old: &str, new: &str, all: bool) -> Result<(String, usize),
 
 // ---- the agent's own desktop: a second copy of the window server that draws into memory ----
 
-static DESK: OnceLock<Mutex<Option<Desk>>> = OnceLock::new();
-struct Desk { child: Child, i: ChildStdin, o: BufReader<ChildStdout> }
-fn desk(f: impl FnOnce(&mut Desk) -> Result<J, String>) -> Result<J, String> {
-    let mut d = DESK.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()); if d.as_mut().is_some_and(|d| d.child.try_wait().is_ok_and(|s| s.is_some())) { *d = None; }
-    if d.is_none() { *d = Some(Desk::start()?); } let r = f(d.as_mut().unwrap()); if r.as_ref().is_err_and(|e| e == LOST) { *d = None; } r
+type Slot = Arc<Mutex<Option<Desk>>>;
+/// One for each member of a team, by the number of its card. An agent on its own has the one without a name.
+static DESKS: OnceLock<Mutex<std::collections::HashMap<String, Slot>>> = OnceLock::new();
+fn desks() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Slot>> { DESKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) }
+struct Desk { dir: String, child: Child, i: ChildStdin, o: BufReader<ChildStdout> }
+fn desk(who: &str, f: impl FnOnce(&mut Desk) -> Result<J, String>) -> Result<J, String> {
+    let slot = desks().entry(who.into()).or_default().clone(); let mut d = slot.lock().unwrap_or_else(|e| e.into_inner()); if d.as_mut().is_some_and(|d| d.child.try_wait().is_ok_and(|s| s.is_some())) { *d = None; }
+    if d.is_none() { *d = Some(Desk::start(who)?); } let r = f(d.as_mut().unwrap()); if r.as_ref().is_err_and(|e| e == LOST) { *d = None; } r
 }
 const LOST: &str = "The agent's desktop closed unexpectedly. Try again to open a new one.";
 impl Desk {
-    fn start() -> Result<Desk, String> {
-        let me = std::env::current_exe().map_err(|e| e.to_string())?; let mut c = Command::new(me).arg("server").env("MERIDIAN_TEST", format!("{}x{}", SCREEN.0, SCREEN.1)).env("TERM", "xterm-256color").env_remove("NO_COLOR").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-        let mut d = Desk { i: c.stdin.take().unwrap(), o: BufReader::new(c.stdout.take().unwrap()), child: c }; d.settle(5000)?; Ok(d)
+    fn start(who: &str) -> Result<Desk, String> {
+        let dir = if who.is_empty() { "/run/user".to_string() } else { format!("/run/user/card-{who}") }; std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let me = std::env::current_exe().map_err(|e| e.to_string())?; let mut c = Command::new(me).arg("server").env("XDG_RUNTIME_DIR", &dir).env("MERIDIAN_TEST", format!("{}x{}", SCREEN.0, SCREEN.1)).env("TERM", "xterm-256color").env_remove("NO_COLOR").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut d = Desk { dir, i: c.stdin.take().unwrap(), o: BufReader::new(c.stdout.take().unwrap()), child: c }; d.settle(5000)?; Ok(d)
     }
     fn send(&mut self, l: &str) -> Result<(), String> { self.i.write_all(format!("{}\n", l.replace('\n', " ")).as_bytes()).map_err(|_| LOST.to_string()) }
     /// Send a command that answers, and wait for the answer.
     fn ask(&mut self, l: &str) -> Result<(), String> { self.send(l)?; let mut s = String::new(); loop { s.clear(); if self.o.read_line(&mut s).unwrap_or(0) == 0 { return Err(LOST.into()); } if s.trim() == "ok" { return Ok(()); } } }
     /// Wait until the picture stops changing, or for `ms` at most.
     fn settle(&mut self, ms: u32) -> Result<(), String> { self.ask(&format!("settle {ms}")) }
-    fn shot(&mut self) -> Result<String, String> { self.ask("shot /run/user/.screen")?; std::fs::read("/run/user/.screen").map(|b| base64(&b)).map_err(|e| e.to_string()) }
-    fn tree(&mut self) -> Result<String, String> { self.ask("tree /run/user/.tree")?; std::fs::read_to_string("/run/user/.tree").map_err(|e| e.to_string()) }
+    fn shot(&mut self) -> Result<String, String> { self.ask(&format!("shot {}/.screen", self.dir))?; std::fs::read(format!("{}/.screen", self.dir)).map(|b| base64(&b)).map_err(|e| e.to_string()) }
+    fn tree(&mut self) -> Result<String, String> { self.ask(&format!("tree {}/.tree", self.dir))?; std::fs::read_to_string(format!("{}/.tree", self.dir)).map_err(|e| e.to_string()) }
     fn look(&mut self, pic: bool) -> Result<J, String> { let t = self.tree()?; let mut j = jo! {"text": trim(&t, MOST)}; if pic { j.set("image", self.shot()?); j.set("mime", "image/png"); } Ok(j) }
     fn open(&mut self, app: &str, arg: &str) -> Result<J, String> {
         let app = app.trim().to_lowercase(); if app.is_empty() || !app.chars().all(|c| c.is_alphanumeric() || "-_. ".contains(c)) { return Err("Give the app's name.".into()); }

@@ -1,6 +1,5 @@
 //! The page for apps that agents have made: ask for a new one, and see, change or remove those that are there.
 use super::*;
-use crate::apps::made;
 
 const IDEAS: [(&str, &str); 4] = [("Habit tracker", "A habit tracker: I tick off what I did today, and see my last four weeks at a glance."), ("Split the bill", "Split a restaurant bill: amount, tip and number of people, and who pays what if some had more than others."), ("Focus timer", "A focus timer with 25 minutes of work and 5 of break, that counts how many rounds I did today."), ("A little game", "A snake game that gets faster, with my best score.")];
 

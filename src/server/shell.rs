@@ -711,13 +711,13 @@ impl Srv {
     /// The menu entry under the pointer, and whether something of the desktop itself is open.
     pub fn shell_word(&self) -> Option<String> { let Over::Menu { items, .. } = &self.sh.over else { return None }; items.iter().zip(self.over_hits()).find(|(i, h)| h.0.contains(self.mx, self.my) && i.label != "-").map(|x| x.0.label.clone()) }
     pub fn shell_busy(&self) -> bool { !matches!(self.sh.over, Over::None) || self.toast_at().is_some() || (self.has_bar() && self.bar_up() && self.my < BAR) || self.dock_layout().0.contains(self.mx, self.my) }
-    fn agents_live(&self) -> Vec<&crate::json::J> { self.sh.agents.iter().flatten().filter(|t| ["working", "asking"].contains(&t["status"].str())).collect() }
+    fn agents_live(&self) -> Vec<&crate::json::J> { self.sh.agents.iter().flatten().filter(|t| t["status"].str() == "asking" || (t["status"].str() == "working" && t["lead"].str().is_empty())).collect() }
     /// Tell the user when an agent needs them or has finished, unless they are already looking.
     fn agents_tick(&mut self) {
         let notes = std::mem::take(&mut *self.sh.watch.notes.lock().unwrap()); for (t, b) in notes { self.notify(&t, &b); } let todo = std::mem::take(&mut *self.sh.watch.todo.lock().unwrap()); for c in todo { self.command(&c); }
         let new = self.sh.watch.tasks.lock().unwrap().clone(); if new == self.sh.agents { return; } let old = std::mem::replace(&mut self.sh.agents, new); let looking = self.active().is_some_and(|w| w.app == "agents") && !self.locked(); let mut say = vec![];
         for t in self.sh.agents.iter().flatten() {
-            let (id, st) = (t["id"].str(), t["status"].str()); let was = old.iter().flatten().find(|o| o["id"].str() == id).map_or("", |o| o["status"].str()); if was == st || looking { continue; } let live = was == "working" || was == "asking"; let n = t["changes"].int();
+            let (id, st) = (t["id"].str(), t["status"].str()); let was = old.iter().flatten().find(|o| o["id"].str() == id).map_or("", |o| o["status"].str()); if was == st || looking || crate::agent::quiet(t) { continue; } let live = was == "working" || was == "asking"; let n = t["changes"].int();
             let (a, b) = match st { "asking" => ("An agent needs you", t["title"].str().to_string()), "done" if live && t["by"].str().is_empty() => ("An agent is done", if n > 0 { format!("{} ({n} file change{} to review)", t["title"].str(), if n == 1 { "" } else { "s" }) } else { t["title"].str().into() }), "paused" if live && t["note"].str() != "Stopped." => ("An agent has paused", format!("{}: {}", t["title"].str(), t["note"].str())), _ => continue };
             say.push((a, b, format!("launch agents task {id}")));
         }

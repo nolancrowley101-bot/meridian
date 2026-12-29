@@ -19,7 +19,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("agent.provider", "claude"), ("agent.claude.model", "claude-opus-5-6"), ("agent.effort", "medium"), ("agent.claude-code.model", "claude-opus-5-6"), ("agent.codex.model", "gpt-6-astra"),
     ("agent.openai.url", ""), ("agent.openai.model", ""), ("agent.openai.vision", "false"), ("agent.openai.context", "0"),
     ("agent.local.url", "http://localhost:11434/v1"), ("agent.local.model", ""), ("agent.local.vision", "false"), ("agent.local.context", "32000"),
-    ("agent.mode", "smart"), ("agent.files", "home"), ("agent.net", "false"), ("agent.review", "true"), ("agent.steps", "60"), ("agent.budget", "5"), ("agent.tokens", "3000000"),
+    ("agent.mode", "smart"), ("agent.team", "3"), ("agent.files", "home"), ("agent.net", "false"), ("agent.review", "true"), ("agent.steps", "60"), ("agent.budget", "5"), ("agent.tokens", "3000000"),
     ("welcomed", "false"),
 ];
 /// Something a shortcut can do. `cmd` is a command of the desktop's; `#` in it stands for the active window.
