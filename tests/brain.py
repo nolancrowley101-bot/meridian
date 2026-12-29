@@ -5,7 +5,7 @@ real thing: requests that break the documented rules get an error, and so does a
 What the "model" does comes from scripts below, chosen by the user's message: "do NAME"."""
 import http.server, json, os, re, socket, socketserver, ssl, subprocess, sys, threading, time
 D = sys.argv[1]; PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 0; KEY = 'sk-test-123'; LOGIN = 'made-up-login'; CHATGPT = 'eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.made-up'; LOG = []; SEEN = {}; FAIL = {}
-def t(name, **i): return {'type': 'tool_use', 'name': name, 'input': i}
+def t(tool, **i): return {'type': 'tool_use', 'name': tool, 'input': i}
 def last(res): return res[-1] if res else ''
 PNG = 'iVBORw0KGgo'
 # each script is a list of replies; a reply is a list of blocks or a function of the tool results so far
@@ -28,6 +28,7 @@ S = {
     'inside': [[t('fetch_page', url='http://127.0.0.1:22/')], [t('fetch_page', url='http://169.254.169.254/latest')], [t('fetch_page', url='file:///etc/passwd')], lambda r: ['|'.join(r)]],
     'install': [[t('install_software', packages=['tree'], reason='To show folders')], lambda r: [last(r)]],
     'question': [[t('ask_person', question='Which color?', options=['Red', 'Blue'])], lambda r: ['You said: ' + last(r)]],
+    'learn': [[t('save_routine', name='Morning list', instructions='Add oat milk to the shopping list. In short: do files', every='weekdays', at='07:30')], lambda r: [last(r)]],
     'remember': [[t('remember', note='The user likes tea.')], lambda r: [last(r)]],
     'pref': [[t('user_desktop', action='set_preference', target='bind.run.x', value='rm -rf ~')], [t('user_desktop', action='set_preference', target='accent', value='#35b26f')], lambda r: ['|'.join(r)]],
     'windows': [[t('user_desktop', action='list_windows')], lambda r: [last(r)]],

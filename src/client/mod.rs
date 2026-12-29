@@ -30,7 +30,7 @@ struct Cl {
     c: Conn, next: u32, comp: u32, shm: u32, seat: u32, wm: u32, shell: u32, ddm: u32, curs: u32,
     surf: u32, xs: u32, tl: u32, ptr: u32, kb: u32, dd: u32, cdev: u32, reg: u32, sync: u32, synced: bool,
     buf: Option<Shm>, prev: Vec<u32>, cb: Option<(u32, Instant)>, size: (i32, i32), conf: Option<(i32, i32, bool)>, ready: bool, enter: u32, serial: u32, shape: u32,
-    offer: u32, offers: Vec<(u32, bool)>, src: u32, clip: String, cfg: String, quit: bool, menu: Vec<String>, evs: Vec<E>, max: bool, active: bool, reply: Option<String>,
+    offer: u32, offers: Vec<(u32, bool)>, src: u32, clip: String, cfg: String, quit: bool, menu: Vec<String>, evs: Vec<E>, max: bool, active: bool, reply: Option<String>, describe: Option<bool>,
 }
 enum E { Move(f32, f32), Leave, Button(u32, bool), Scroll(f32), Key(u32, bool), Mods(u32) }
 
@@ -49,7 +49,7 @@ impl Cl {
         }
         else if o == self.sync { self.synced = true; }
         else if o == self.wm { let s = m.u(); self.c.send(self.wm, 3, a().u(s)); }
-        else if o == self.shell && o != 0 { if m.op == 0 { self.cfg = m.s(); } else if m.op == 1 { m.u(); let s = m.s(); self.menu.push(s); } else { self.reply = Some(m.s()); } }
+        else if o == self.shell && o != 0 { if m.op == 0 { self.cfg = m.s(); } else if m.op == 1 { m.u(); let s = m.s(); self.menu.push(s); } else if m.op == 3 { self.describe = Some(m.u() == 1); } else { self.reply = Some(m.s()); } }
         else if o == self.tl { if m.op == 0 { let (w, h, st) = (m.i(), m.i(), m.arr()); let st: Vec<u8> = st.chunks(4).map(|c| c[0]).collect(); self.conf = Some((w, h, st.contains(&1))); self.active = st.contains(&4); } else if m.op == 1 { self.quit = true; } }
         else if o == self.xs { let s = m.u(); self.c.send(self.xs, 4, a().u(s)); self.ready = true; }
         else if Some(o) == self.cb.map(|c| c.0) { self.cb = None; }
@@ -122,7 +122,7 @@ fn connect(size: (i32, i32)) -> Result<Cl, String> {
     let p = format!("{}/{}", runtime_dir(), std::env::var("WAYLAND_DISPLAY").unwrap_or("wayland-0".into()));
     let s = std::os::unix::net::UnixStream::connect(&p).map_err(|e| format!("cannot reach the desktop at {p}: {e}"))?;
     let mut c = Cl { c: Conn::new(s.into_raw_fd()), next: 1, comp: 0, shm: 0, seat: 0, wm: 0, shell: 0, ddm: 0, curs: 0, surf: 0, xs: 0, tl: 0, ptr: 0, kb: 0, dd: 0, cdev: 0, reg: 0, sync: 0, synced: false, buf: None, prev: vec![], cb: None, size, conf: None, ready: false, enter: 0, serial: 0, shape: 0,
-        offer: 0, offers: vec![], src: 0, clip: String::new(), cfg: String::new(), quit: false, menu: vec![], evs: vec![], max: false, active: false, reply: None };
+        offer: 0, offers: vec![], src: 0, clip: String::new(), cfg: String::new(), quit: false, menu: vec![], evs: vec![], max: false, active: false, reply: None, describe: None };
     c.reg = c.id(); c.c.send(1, 1, a().u(c.reg)); for _ in 0..2 { if !c.sync() { return Err("The desktop did not answer.".into()); } } Ok(c)
 }
 /// One request to the user's desktop from a program without a window: run a shell command, or ask about something.
@@ -147,7 +147,7 @@ pub fn run(app: &mut dyn App, id: &str, w: i32, h: i32) -> ! {
         if let Some((w, h, m)) = c.conf.take() { if w > 0 && h > 0 { c.size = (w, h); } c.max = m; dirty = true; }
         let (pw, ph) = ((c.size.0 as f32 * scale) as i32, (c.size.1 as f32 * scale) as i32);
         if (ui.cv.w, ui.cv.h) != (pw, ph) || ui.cv.scale != scale { ui.cv = Canvas::new(pw, ph, scale); (ui.w, ui.h) = (c.size.0 as f32, c.size.1 as f32); dirty = true; }
-        ui.active = c.active; ui.maximized = c.max;
+        ui.active = c.active; ui.maximized = c.max; if let Some(on) = c.describe.take() { ui.describe = on || std::env::var_os("MERIDIAN_DESCRIBE").is_some(); told.clear(); dirty = true; }
         // deliver input; each button change gets its own pass so quick clicks are never lost
         let mut evs = std::mem::take(&mut c.evs); if let Some((k, t)) = rep { if t <= Instant::now() { evs.push(E::Key(k, true)); rep = Some((k, Instant::now() + Duration::from_millis(33))); } }
         for m in std::mem::take(&mut c.menu) { if m == "paste" { ui.clip = c.paste(); } app.menu(&m, &mut ui); dirty = true; }
@@ -174,7 +174,7 @@ pub fn run(app: &mut dyn App, id: &str, w: i32, h: i32) -> ! {
             let t = app.title(); if t != title { title = t; c.c.send(c.tl, 2, a().s(&title)); }
             let m = app.menus(); if m != menus { menus = m; if c.shell != 0 { c.c.send(c.shell, 1, a().u(c.surf).s(&menus)); } }
             if ui.cursor != c.shape && c.cdev != 0 { c.shape = ui.cursor; c.c.send(c.cdev, 1, a().u(c.enter).u(c.shape)); }
-            if ui.describe { let d = ui.description(); if d != told { c.c.send(c.shell, 4, a().u(c.surf).s(&d)); told = d; } }
+            if ui.describe && c.shell != 0 { let d = ui.description(); if d != told { c.c.send(c.shell, 4, a().u(c.surf).s(&d)); told = d; } }
             c.present(&ui.cv);
         }
         if c.quit { c.quit = false; if app.closing() { let _ = c.c.flush(); std::process::exit(0); } dirty = true; }

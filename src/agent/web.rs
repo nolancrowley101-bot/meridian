@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-const MAY: [&str; 15] = ["watch", "new", "say", "retry", "answer", "stop", "stop_all", "set", "changes", "diff", "keep", "discard", "screen", "input", "picture"];
+const MAY: [&str; 17] = ["routines", "routine_run", "watch", "new", "say", "retry", "answer", "stop", "stop_all", "set", "changes", "diff", "keep", "discard", "screen", "input", "picture"];
 const MOST: usize = 64; const MOST_EACH: usize = 16; const MOST_PHONES: usize = 12; const BODY: usize = 14 << 20;
 /// Letters that cannot be mistaken for one another. Sixteen of them are 80 random bits.
 const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -226,6 +226,6 @@ mod tests {
         let k = code_key(&[7; 10]); let s = seal(&k, b"a", b"hello"); assert_eq!(unseal(&k, b"a", &s).unwrap(), b"hello"); assert!(unseal(&k, b"b", &s).is_none() && unseal(&code_key(&[8; 10]), b"a", &s).is_none() && unseal(&k, b"a", &s[..11]).is_none());
         let mut t = s.clone(); t[14] ^= 1; assert!(unseal(&k, b"a", &t).is_none()); assert_eq!(letters(&[0xff; 10]), "Z".repeat(16)); assert_eq!(letters(&[0, 0, 0, 0, 1, 0, 0, 0, 0, 0]), "0000000100000000");
         assert_eq!(found("INF |  https://some-words-here.trycloudflare.com   |\nPOST https://api.trycloudflare.com/tunnel").as_deref(), Some("https://some-words-here.trycloudflare.com")); assert_eq!(found("https://evil.example/x.trycloudflare.com"), None);
-        for o in ["check", "warm", "openclaw", "keys", "tools", "delete", "web_state", "web_remove", "web_send", "guest"] { assert!(!MAY.contains(&o), "{o}"); }
+        for o in ["check", "warm", "openclaw", "keys", "tools", "delete", "routine_save", "routine_delete", "learn", "lesson", "web_state", "web_remove", "web_send", "guest"] { assert!(!MAY.contains(&o), "{o}"); }
     }
 }

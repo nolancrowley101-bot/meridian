@@ -64,7 +64,7 @@ async function pair(code) {
 }
 
 // ---- small helpers ----
-const ICONS = { back: "M14.5 5L8 12L14.5 19", plus: "M12 5V19M5 12H19", send: "M12 19V5M6 11L12 5L18 11", stop: "M8 8H16V16H8Z", menu: "M5 7H19M5 12H19M5 17H19", photo: "M4 7.5H8L9.5 5H14.5L16 7.5H20V18.5H4ZM12 16A3.2 3.2 0 1 0 12 9.6A3.2 3.2 0 1 0 12 16", x: "M7 7L17 17M17 7L7 17", done: "M5 12.5L10 17.5L19 7.5", failed: "M7 7L17 17M17 7L7 17", denied: "M7 7L17 17M17 7L7 17", stopped: "M8 8H16V16H8Z", down: "M6 9.5L12 15.5L18 9.5", files: "M4 6H10L12 8.5H20V18.5H4Z", file: "M7 4H14L18 8V20H7ZM14 4V8H18", mic: "M12 4A2.5 2.5 0 0 1 14.5 6.5V11A2.5 2.5 0 0 1 9.5 11V6.5A2.5 2.5 0 0 1 12 4ZM6.5 11A5.5 5.5 0 0 0 17.5 11M12 16.5V20" };
+const ICONS = { back: "M14.5 5L8 12L14.5 19", plus: "M12 5V19M5 12H19", send: "M12 19V5M6 11L12 5L18 11", stop: "M8 8H16V16H8Z", menu: "M5 7H19M5 12H19M5 17H19", photo: "M4 7.5H8L9.5 5H14.5L16 7.5H20V18.5H4ZM12 16A3.2 3.2 0 1 0 12 9.6A3.2 3.2 0 1 0 12 16", x: "M7 7L17 17M17 7L7 17", done: "M5 12.5L10 17.5L19 7.5", failed: "M7 7L17 17M17 7L7 17", denied: "M7 7L17 17M17 7L7 17", stopped: "M8 8H16V16H8Z", down: "M6 9.5L12 15.5L18 9.5", again: "M19 12A7 7 0 1 1 16.5 6.6M16.8 3V7H12.8", files: "M4 6H10L12 8.5H20V18.5H4Z", file: "M7 4H14L18 8V20H7ZM14 4V8H18", mic: "M12 4A2.5 2.5 0 0 1 14.5 6.5V11A2.5 2.5 0 0 1 9.5 11V6.5A2.5 2.5 0 0 1 12 4ZM6.5 11A5.5 5.5 0 0 0 17.5 11M12 16.5V20" };
 function el(tag, props, ...kids) { const n = document.createElement(tag); for (const [k, v] of Object.entries(props || {})) { if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else if (k === "class") n.className = v; else if (k in n && k !== "list") n[k] = v; else n.setAttribute(k, v); } n.append(...kids.flat().filter(k => k != null && k !== false)); return n; }
 function icon(n) { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS("http://www.w3.org/2000/svg", "path"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); p.setAttribute("d", ICONS[n]); s.append(p); return s; }
 const btn = (label, f, c = "") => el("button", { type: "button", class: "btn " + c, onclick: f }, label), ib = (n, label, f) => el("button", { type: "button", class: "ib", "aria-label": label, title: label, onclick: f }, icon(n));
@@ -114,7 +114,7 @@ function start(why) {
 function list() {
   const main = el("div", { class: "main" }), h = el("h1", {}, "Agents", el("small", {}, me.host || "Your computer")), all = btn("Stop All Agents", () => act({ op: "stop_all" }, all), "bad"), w = writer("What should your agent do?", async (t, pics, b) => { const j = await act({ op: "new", text: t, pictures: pics, files: files.checked ? "home" : "none" }, b); if (j) location.hash = "#/t/" + j.id; return !!j; });
   const files = el("input", { type: "checkbox", checked: about.files !== "none" }); w.node.prepend(el("label", { class: "check" }, files, "May use my files (changes wait for my OK)"));
-  page(el("div", { class: "top" }, h, ib("files", "Files and clipboard", () => location.hash = "#/files"), ib("menu", "This phone", () => location.hash = "#/me")), main, w.node);
+  page(el("div", { class: "top" }, h, ib("again", "Routines", () => location.hash = "#/again"), ib("files", "Files and clipboard", () => location.hash = "#/files"), ib("menu", "This phone", () => location.hash = "#/me")), main, w.node);
   follow("", j => {
     const v = j.tasks.sort((a, b) => b.updated - a.updated), is = s => v.filter(t => t.status === s), rest = v.filter(t => t.status !== "asking" && t.status !== "working"); const y = main.scrollTop; main.replaceChildren();
     const row = t => el("button", { type: "button", class: "task" + (t.status === "asking" ? " asks" : ""), onclick: () => location.hash = "#/t/" + t.id }, el("i", { class: "dot " + (t.status === "done" && !t.seen ? "new" : t.status) }), el("div", {}, el("b", {}, t.title || "Task"), el("span", {}, t.status === "asking" ? t.note || "Needs you" : t.status === "working" ? t.note || "Working" : [t.note, t.changes ? `${t.changes} change${t.changes === 1 ? "" : "s"} to review` : "", when(t.updated)].filter(Boolean).join(" · "))));
@@ -237,6 +237,13 @@ function screen(id, top, head) {
   const c = stop; (async () => { while (!c.signal.aborted) { let ms = take ? 350 : 1200; try { const j = await call({ op: "screen", id, have }, c.signal); if (c.signal.aborted) return; if (!j.same) { have = j.hash || ""; const on = !!j.image; if (on) img.src = "data:image/png;base64," + j.image; const n = on ? img : none; if (box.firstChild !== n) box.replaceChildren(n); bar.hidden = !on; } } catch (e) { if (c.signal.aborted) return; ms = 2500; } await new Promise(r => setTimeout(r, document.hidden ? 4000 : ms)); } })(); follow(id, j => head(j.task));
 }
 
+/** Jobs that are done again and again. They are made on the computer; here they can be started. */
+async function again() {
+  const main = el("div", { class: "main" }); page(el("div", { class: "top" }, ib("back", "All tasks", () => location.hash = "#/"), el("h1", {}, "Routines")), main); const j = await act({ op: "routines" }); if (!j) return;
+  for (const r of j.routines) { const b = btn("Run", async () => { const t = await act({ op: "routine_run", id: r.id }, b); if (t) location.hash = "#/t/" + t.id; }, "go"), at = r.when.every === "none" ? "" : r.on ? r.words : r.words + ", paused"; main.append(el("div", { class: "sheet" }, el("h2", {}, r.name), el("p", {}, [at, r.last ? "last run " + when(r.last.at) : ""].filter(Boolean).join(" · ") || "Runs when you start it"), b)); }
+  if (!j.routines.length) main.append(el("div", { class: "empty" }, el("img", { src: "/icon.png", alt: "" }), el("h2", {}, "No routines yet"), el("p", {}, "On your computer, open Agents and press Teach by Showing. Do a job once, and your agent can do it from then on.")));
+}
+
 async function mine() {
   const main = el("div", { class: "main" }); page(el("div", { class: "top" }, ib("back", "Back", () => location.hash = "#/"), el("h1", {}, "This phone")), main); const j = await act({ op: "hello" }); if (!j) return; about = j; const k = "#k=" + encodeURIComponent(btoa(JSON.stringify(me)));
   const box = (t, p, ...n) => el("div", { class: "sheet" }, el("h2", {}, t), el("p", {}, p), ...n), link = (u, t) => el("a", { class: "btn go", href: u + "/" + k, rel: "noreferrer" }, t);
@@ -250,7 +257,7 @@ async function mine() {
   main.append(box("Disconnect", "This phone can then no longer see or control your agents.", btn("Disconnect This Phone", async e => { if (!confirm("Disconnect this phone?")) return; e.target.disabled = true; try { await call({ op: "bye" }); } catch {} keep(null); location.hash = "#/"; start(); }, "bad")));
 }
 
-function route() { if (!me) return start(); const [, a, id, tab] = location.hash.slice(1).split("/"); here = location.hash; if (a === "t" && id) task(id, tab || ""); else if (a === "me") mine(); else if (a === "files") files(id); else list(); }
+function route() { if (!me) return start(); const [, a, id, tab] = location.hash.slice(1).split("/"); here = location.hash; if (a === "t" && id) task(id, tab || ""); else if (a === "me") mine(); else if (a === "files") files(id); else if (a === "again") again(); else list(); }
 async function begin() {
   try { me = JSON.parse(localStorage.getItem("meridian") || "null"); } catch {} const h = location.hash, m = h.match(/^#([pk])=([^/]+)(\/.*)?$/); if (m) history.replaceState(null, "", "/" + (m[3] ? "#" + m[3] : ""));
   if (m && m[1] === "k") { try { const j = JSON.parse(atob(decodeURIComponent(m[2]))); if (/^[0-9a-f]{16}$/.test(j.id) && un64(j.key).length === 32) keep({ id: j.id, key: j.key, host: String(j.host || "") }); } catch {} }

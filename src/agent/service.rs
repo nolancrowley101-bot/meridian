@@ -4,7 +4,7 @@ use super::claw::{self, Claw};
 use super::http::{request, Opts, Url};
 use super::model::{self, Provider};
 use super::room::{Conf, Room};
-use super::{mcp, review, tools};
+use super::{mcp, review, routine, tools};
 use crate::config::Config;
 use crate::json::{base64, J};
 use crate::jo;
@@ -40,6 +40,8 @@ struct State {
     /// The conversation's name in OpenClaw, whether it exists there yet, whether the user has stopped it, and whether
     /// OpenClaw still has to be told so, because it was not running at that moment.
     key: String, made: bool, halt: bool, cut: bool,
+    /// The routine this is a run of.
+    routine: String,
 }
 /// How the current turn is going, as OpenClaw reports it.
 #[derive(Default)]
@@ -65,17 +67,17 @@ impl Task {
     fn edit(&self, i: usize, f: impl FnOnce(&mut J)) { self.with(|s| if let Some(x) = s.log.get_mut(i) { f(&mut x.j); x.v = u64::MAX; }) }
     fn status(&self, st: &str, note: &str) { self.with(|s| { s.status = st.into(); s.note = note.into(); s.updated = now(); }); }
     fn save(&self) {
-        let j = { let s = lock(&self.st); jo! {"title": &s.title, "created": s.created, "updated": s.updated, "status": &s.status, "note": &s.note, "mode": &s.mode, "files": &s.files, "net": s.net, "by": &s.by, "provider": s.p.json(), "cost": s.cost, "tokens": s.tokens, "filled": s.filled, "changes": s.changes, "allow": s.allow.iter().map(|a| J::from(a.as_str())).collect::<Vec<J>>(), "system": &s.system, "key": &s.key, "made": s.made, "halt": s.halt, "cut": s.cut, "seen": s.seen, "log": s.log.iter().map(|i| i.j.clone()).collect::<Vec<J>>()} };
+        let j = { let s = lock(&self.st); jo! {"title": &s.title, "created": s.created, "updated": s.updated, "status": &s.status, "note": &s.note, "mode": &s.mode, "files": &s.files, "net": s.net, "by": &s.by, "provider": s.p.json(), "cost": s.cost, "tokens": s.tokens, "filled": s.filled, "changes": s.changes, "allow": s.allow.iter().map(|a| J::from(a.as_str())).collect::<Vec<J>>(), "system": &s.system, "key": &s.key, "made": s.made, "halt": s.halt, "cut": s.cut, "seen": s.seen, "routine": &s.routine, "log": s.log.iter().map(|i| i.j.clone()).collect::<Vec<J>>()} };
         let p = format!("{}/task.json", self.dir()); if std::fs::write(format!("{p}.new"), j.to_string()).is_ok() { let _ = std::fs::rename(format!("{p}.new"), p); }
     }
     fn load(id: &str) -> Option<Task> {
         let j = J::parse(&std::fs::read_to_string(format!("{}/{id}/task.json", root())).ok()?).ok()?; let t = |k: &str| j[k].str().to_string();
-        let mut s = State { title: t("title"), created: j["created"].int(), updated: j["updated"].int(), status: t("status"), note: t("note"), mode: t("mode"), files: t("files"), net: j["net"].on(), by: t("by"), p: Provider::from(&j["provider"]), cost: j["cost"].num().unwrap_or(0.0), tokens: j["tokens"].int() as u64, filled: j["filled"].int() as u64, changes: j["changes"].int() as usize, allow: j["allow"].arr().iter().map(|a| a.str().into()).collect(), system: t("system"), key: t("key"), made: j["made"].on(), halt: j["halt"].on(), cut: j["cut"].on(), seen: j["seen"].on(), log: j["log"].arr().iter().map(|i| Item { v: 0, j: i.clone() }).collect(), ..Default::default() };
+        let mut s = State { title: t("title"), created: j["created"].int(), updated: j["updated"].int(), status: t("status"), note: t("note"), mode: t("mode"), files: t("files"), net: j["net"].on(), by: t("by"), p: Provider::from(&j["provider"]), cost: j["cost"].num().unwrap_or(0.0), tokens: j["tokens"].int() as u64, filled: j["filled"].int() as u64, changes: j["changes"].int() as usize, allow: j["allow"].arr().iter().map(|a| a.str().into()).collect(), system: t("system"), key: t("key"), made: j["made"].on(), halt: j["halt"].on(), cut: j["cut"].on(), seen: j["seen"].on(), routine: t("routine"), log: j["log"].arr().iter().map(|i| Item { v: 0, j: i.clone() }).collect(), ..Default::default() };
         if s.status == "working" || s.status == "asking" { s.status = if s.by.is_empty() { "paused" } else { "done" }.into(); s.note = "Interrupted when the computer or the agent service stopped.".into(); s.halt = true; s.cut = s.made; for i in &mut s.log { if ["running", "waiting"].contains(&i.j["state"].str()) { i.j.set("state", "stopped"); i.j.set("ask", J::Null); } } }
         Some(Task::new(id, s))
     }
     fn new(id: &str, st: State) -> Task { Task { id: id.into(), st: Mutex::new(st), cv: Condvar::new(), live: Default::default(), cancel: Default::default(), acts: Default::default(), turn: Default::default(), room: Mutex::new(None), used: Mutex::new(Instant::now()), busy: AtomicBool::new(false) } }
-    fn meta(&self, s: &State) -> J { jo! {"id": &self.id, "title": &s.title, "created": s.created, "updated": s.updated, "status": &s.status, "note": &s.note, "mode": &s.mode, "files": &s.files, "net": s.net, "by": &s.by, "model": s.p.name(), "cost": s.cost, "tokens": s.tokens, "filled": s.filled, "changes": s.changes, "seen": s.seen, "desk": lock(&self.room).is_some()} }
+    fn meta(&self, s: &State) -> J { jo! {"id": &self.id, "title": &s.title, "created": s.created, "updated": s.updated, "status": &s.status, "note": &s.note, "mode": &s.mode, "files": &s.files, "net": s.net, "by": &s.by, "model": s.p.name(), "cost": s.cost, "tokens": s.tokens, "filled": s.filled, "changes": s.changes, "seen": s.seen, "routine": &s.routine, "desk": lock(&self.room).is_some()} }
     fn stopped(&self) -> bool { self.cancel.load(Relaxed) }
     /// The user's stop: nothing more happens in this task until they write again, whatever OpenClaw has planned.
     fn stop(&self) { self.cancel.store(true, Relaxed); self.with(|s| { s.halt = true; s.queue.clear(); }); for f in lock(&self.acts).iter() { f.store(true, Relaxed); } self.close(); let _s = lock(&self.st); self.cv.notify_all(); }
@@ -293,7 +295,7 @@ fn permit(t: &Task, i: usize, name: &str, input: &J, off: &Flag) -> Result<(), (
         Err(e) => { end("failed", &e); Err((e, true)) }
         Ok(Some(a)) if a.rule.is_empty() || !allow.contains(&a.rule) => match ask(t, i, jo! {"what": &a.what, "detail": &a.detail, "covers": &a.covers}, off) {
             Err(_) => { end("stopped", ""); Err(("Stopped by the user before this ran.".into(), false)) }
-            Ok(r) => match r["answer"].str() { "always" if !a.rule.is_empty() => { t.with(|s| s.allow.push(a.rule)); Ok(()) } "once" => Ok(()), _ => { let n = r["text"].str().trim(); end("denied", n); Err((format!("The user did not allow this.{} Do not try to reach the same result another way.", if n.is_empty() { String::new() } else { format!(" They said: {n}") }), false)) } },
+            Ok(r) => match r["answer"].str() { "always" if !a.rule.is_empty() => { let r = t.with(|s| { s.allow.push(a.rule.clone()); s.routine.clone() }); if !r.is_empty() { routine::allow(&r, &a.rule); } Ok(()) } "once" => Ok(()), _ => { let n = r["text"].str().trim(); end("denied", n); Err((format!("The user did not allow this.{} Do not try to reach the same result another way.", if n.is_empty() { String::new() } else { format!(" They said: {n}") }), false)) } },
         },
         _ => Ok(()),
     }
@@ -353,6 +355,7 @@ fn run(t: &Task, i: usize, name: &str, q: &J, off: &Flag) -> Done {
         }
         "ask_person" => { let a = ask(t, i, jo! {"what": tools::plain(s("question"), 4000), "question": true, "options": J::Arr(q["options"].arr().iter().take(6).map(|o| J::from(tools::plain(o.str(), 200))).collect())}, off)?; let a = a["text"].str(); ok(if a.is_empty() { "The user did not want to answer. Use your own judgment.".into() } else { format!("The user answered: {a}") }) }
         "remember" => { let n = tools::plain(s("note"), 500).replace('\n', " "); let _ = std::fs::create_dir_all(claw::book()); std::fs::OpenOptions::new().append(true).create(true).open(notes()).and_then(|mut f| f.write_all(format!("- {n}\n").as_bytes())).map_err(|e| e.to_string())?; ok("Saved.".into()) }
+        "save_routine" => { let (f, n, m) = { let s = lock(&t.st); (s.files.clone(), s.net, s.mode.clone()) }; routine::save(&jo! {"name": s("name"), "text": s("instructions"), "when": q, "files": f, "net": n, "mode": m})?; ok("Saved. The user finds it in the Agents app under Routines.".into()) }
         n if n.starts_with("mcp_") => { mcp::call(n, q, off) }
         _ => Err("Unknown tool.".into()),
     }
@@ -372,13 +375,18 @@ fn create(q: &J, by: &str) -> Result<Arc<Task>, String> {
 }
 fn say(t: &Arc<Task>, q: &J) -> Result<(), String> {
     let text = q["text"].str().trim(); if text.is_empty() { return Err("Write what you want done.".into()); } if !lock(&t.st).by.is_empty() { return Err("This record belongs to another agent.".into()); }
-    let mut m = Msg::of(text); m.about = tools::plain(q["about"].str(), 600); let sees = Provider::load(&Config::load()).vision; let mut j = jo! {"k": "user", "text": text, "at": now()};
+    let mut m = Msg::of(text); m.about = tools::plain(q["about"].str(), 4000); let sees = Provider::load(&Config::load()).vision; let mut j = jo! {"k": "user", "text": text, "at": now()};
     for p in q["pictures"].arr().iter().take(4) {
         if p.str().len() > 8 << 20 { return Err("That picture is too large.".into()); } let b = crate::json::unbase64(p.str()); let ext = kind(&b).ok_or("Only PNG and JPEG pictures can be sent.")?.1;
         let n = format!("picture-{}.{ext}", claw::random(6)); std::fs::write(format!("{}/{n}", t.dir()), &b).map_err(|e| format!("The picture could not be saved: {e}"))?; m.pics.push(n);
     }
     if !m.pics.is_empty() { super::web::forget_code(); j.set("pics", m.pics.iter().map(|p| J::from(p.as_str())).collect::<Vec<J>>()); if !sees { m.pics.clear(); m.about = "The user added a picture, but this model is set up without pictures, so it was not sent.".into(); j.set("unseen", true); } }
     t.add(j); t.with(|s| s.queue.push(m)); let r = go(t, false); if r.is_err() { t.with(|s| { s.queue.pop(); s.log.pop(); }); } t.save(); r
+}
+/// Start a routine: a task of its own, with the rules it was saved with and what the user has allowed it for good.
+pub fn routine(id: &str) -> Result<String, String> {
+    let r = routine::get(id).ok_or("That routine is gone.")?; let mut q = jo! {"text": format!("Run my routine “{}”.\n\n{}", r["name"].str(), r["text"].str())}; for k in ["files", "mode", "net"] { if !r[k].is_null() { q.set(k, r[k].clone()); } }
+    let t = create(&q, "")?; t.with(|s| { s.title = r["name"].str().into(); s.routine = id.into(); s.allow = r["allow"].arr().iter().map(|a| a.str().to_string()).collect(); }); if let Err(e) = say(&t, &q) { lock(&ALL).remove(&t.id); let _ = std::fs::remove_dir_all(t.dir()); news(); return Err(e); } routine::ran(id, &t.id); Ok(t.id.clone())
 }
 fn changes(t: &Task) -> Result<Vec<review::Change>, String> { let c = t.conf(); let Some(b) = c.base() else { return Ok(vec![]) }; Ok(review::list(&format!("{}/up", c.store), &b, c.files == "home")) }
 fn show(c: &review::Change) -> J { jo! {"path": &c.path, "kind": match c.kind { review::Kind::Added => "added", review::Kind::Changed => "changed", _ => "deleted" }, "dir": c.dir, "size": c.size, "warn": &c.warn} }
@@ -390,7 +398,7 @@ pub fn answer(q: &J) -> Result<J, String> {
         "new" => { let t = create(q, "")?; if let Err(e) = say(&t, q) { lock(&ALL).remove(&t.id); let _ = std::fs::remove_dir_all(t.dir()); news(); return Err(e); } Ok(jo! {"id": &t.id}) }
         "retry" => { let t = find(q)?; if !t.busy.load(Relaxed) { t.with(|s| if s.queue.is_empty() { s.queue.push(Msg::of("Go on from where you stopped. Check first what was already done.")); }); go(&t, false)?; } ok() }
         "say" => { say(&find(q)?, q)?; ok() }
-        "answer" => { let t = find(q)?; t.with(|s| if s.status == "asking" && s.asking == q["ask"].int() as u64 { s.answer = Some(q.clone()); Ok(()) } else { Err("That question has already been answered.".to_string()) })?; t.cv.notify_all(); ok() }
+        "answer" => { let t = find(q)?; t.with(|s| if s.status == "asking" && s.asking == q["ask"].int() as u64 && s.answer.is_none() { s.answer = Some(q.clone()); Ok(()) } else { Err("That question has already been answered.".to_string()) })?; t.cv.notify_all(); ok() }
         "stop" => { find(q)?.stop(); ok() } "stop_all" => { let v: Vec<Arc<Task>> = lock(&ALL).values().cloned().collect(); let n = v.iter().filter(|t| t.busy.load(Relaxed)).count(); for t in v { t.stop(); }
             // from here on every request from OpenClaw is refused; if it does not end its side by itself, it is ended
             std::thread::spawn(|| { let e = Instant::now(); while others(None) { if e.elapsed() > Duration::from_secs(5) { return claw::stop(true); } std::thread::sleep(Duration::from_millis(100)); } }); Ok(jo! {"stopped": n}) }
@@ -404,6 +412,14 @@ pub fn answer(q: &J) -> Result<J, String> {
         "screen" => { let r = lock(&find(q)?.room).clone(); match r { Some(r) => { let j = r.call(jo! {"op": "watch"}, &mut |_| {})?; Ok(jo! {"image": &j["image"]}) } None => Ok(jo! {}) } }
         "picture" => { let n = q["name"].str(); let t = find(q)?; if !lock(&t.st).log.iter().any(|i| i.j["pics"].arr().iter().any(|p| p.str() == n)) { return Err("That picture is gone.".into()); } let b = std::fs::read(format!("{}/{n}", t.dir())).map_err(|_| "That picture is gone.")?; Ok(jo! {"image": base64(&b), "type": kind(&b).map_or("", |k| k.0)}) }
         "input" => { let t = find(q)?; let r = lock(&t.room).clone().ok_or("The agent's desktop is closed.")?; r.call(jo! {"op": "act", "actions": &q["actions"], "picture": false}, &mut |_| {})?; ok() }
+        "routines" => Ok(jo! {"routines": routine::all()}), "routine_save" => Ok(jo! {"id": routine::save(&q["routine"])?}), "routine_delete" => { routine::remove(q["id"].str())?; ok() } "routine_run" => Ok(jo! {"id": routine(q["id"].str())?}),
+        "lesson" => { let d = crate::server::lesson::dir(); if q["drop"].on() { let _ = std::fs::remove_dir_all(&d); return ok(); } let mut j = J::parse(&std::fs::read_to_string(format!("{d}/lesson.json")).map_err(|_| "Nothing was recorded.")?)?; j.set("pics", std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".png")).count() as i64); Ok(j) }
+        // the user has looked over what was recorded: hand it to an agent
+        "learn" => {
+            let one = |j: &J| { let n = j["times"].int(); format!("{}{}{}", j["text"].str(), if n > 1 { format!(" ({n} times)") } else { String::new() }, if j["in"].str().is_empty() { String::new() } else { format!(" (in {})", j["in"].str().replace(&format!("{}/", crate::config::home()), "~/")) }) }; let v: Vec<String> = q["steps"].arr().iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, one(s))).collect(); let f: Vec<&str> = q["files"].arr().iter().map(|f| f.str()).collect();
+            let mut x = if q["text"].str().trim().is_empty() { "Learn this from what I showed you, so that you can do it for me.".to_string() } else { q["text"].str().trim().to_string() }; if !v.is_empty() { x += &format!("\n\nWhat I did:\n{}", v.join("\n")); } if !f.is_empty() { x += &format!("\n\nWhat was different in my files afterwards:\n- {}", f.join("\n- ")); }
+            let d = crate::server::lesson::dir(); let pics: Vec<J> = if q["pics"].on() { crate::server::lesson::sheets(&d).iter().map(|b| J::from(base64(b))).collect() } else { vec![] }; let r = answer(&jo! {"op": "new", "text": x, "about": routine::LEARN, "pictures": pics})?; if let Ok(t) = find(&r) { t.with(|s| s.title = "Learning a routine".into()); t.save(); } let _ = std::fs::remove_dir_all(d); Ok(r)
+        }
         "check" => { let p = Provider::from(&q["provider"]); if let Some(l) = p.login() { return if l.there() { ok() } else { Err(format!("Sign in to {} first.", l.name)) }; } let k = key(&p.key()); if p.claude() && k.is_empty() { return Err("Add a key first.".into()); } Ok(jo! {"models": model::list(&p, &k)?.into_iter().map(J::from).collect::<Vec<J>>()}) }
         // get OpenClaw going before the first message, since that takes a few seconds
         "warm" => { std::thread::spawn(|| { touch(); if claw::now().is_none() { if let Ok((g, _)) = claw::get(&|| false, true) { let k = "agent:main:warm"; let _ = g.call("sessions.create", jo! {"key": k}); forget(&g, k); } } }); ok() }
@@ -472,6 +488,7 @@ pub fn main() -> ! {
         std::thread::sleep(Duration::from_secs(30)); let Some(g) = claw::now() else { continue }; if others(None) || lock(&USED).is_some_and(|u| u.elapsed() < Duration::from_secs(60)) { continue; }
         if claw::needed(&g) { let _ = std::fs::write(keep(), ""); } else if !g.dead() { let _ = std::fs::remove_file(keep()); if lock(&USED).is_none_or(|u| u.elapsed() > Duration::from_secs(900)) && !others(None) { claw::stop(false); } }
     });
+    std::thread::spawn(|| loop { std::thread::sleep(Duration::from_secs(15)); routine::tick(); });
     // close rooms nobody has used for a while
     std::thread::spawn(|| loop { std::thread::sleep(Duration::from_secs(60)); let v: Vec<Arc<Task>> = lock(&ALL).values().cloned().collect(); for t in v { if !t.busy.load(Relaxed) && lock(&t.used).elapsed() > Duration::from_secs(900) && lock(&t.room).is_some() { t.close(); news(); } } });
     let p = super::socket(); let _ = std::fs::remove_file(&p); let l = UnixListener::bind(&p).unwrap_or_else(|e| { eprintln!("{p}: {e}"); std::process::exit(1) }); let _ = std::fs::set_permissions(&p, PermissionsExt::from_mode(0o600));

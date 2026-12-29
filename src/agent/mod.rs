@@ -6,6 +6,7 @@ pub mod http;
 pub mod login;
 pub mod model;
 pub mod review;
+pub mod routine;
 pub mod room;
 pub mod tools;
 pub mod work;

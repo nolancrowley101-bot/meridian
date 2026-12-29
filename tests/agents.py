@@ -13,7 +13,7 @@ class Box:
     def __init__(s, conf='', key='sk-test-123', desk=False, more={}):
         s.t = tempfile.mkdtemp(); s.h = f'{s.t}/home'; s.out = []
         for p, x in {'Documents/notes.md': '# Shopping\n- milk\n- bread\n', 'Documents/old.txt': '', '.ssh/id_ed25519': 'KEY-7f3a9c1e', '.profile': 'mine\n', 'Work/a.txt': 'a\n', '.config/meridian.conf': 'accent = #4c8dff\nmark = KEY-7f3a9c1e\n' + conf}.items(): os.makedirs(os.path.dirname(f'{s.h}/{p}'), exist_ok=True); open(f'{s.h}/{p}', 'w').write(x)
-        os.makedirs(f'{s.t}/run'); os.makedirs(f'{s.t}/agents'); [(os.makedirs(os.path.dirname(f'{s.t}/{p}')), open(f'{s.t}/{p}', 'w').write(x)) for p, x in more.items()]; subprocess.run(['chown', '-R', '1000:1000', s.t]) if U else 0
+        os.makedirs(f'{s.t}/run'); os.makedirs(f'{s.t}/agents'); [(os.makedirs(os.path.dirname(f'{s.t}/{p}'), exist_ok=True), open(f'{s.t}/{p}', 'w').write(x)) for p, x in more.items()]; subprocess.run(['chown', '-R', '1000:1000', s.t]) if U else 0
         s.brain = Popen([sys.executable, '-I', f'{HERE}/brain.py', CERT], stdout=-1, text=True); s.port = int(s.brain.stdout.readline()); s.key = key; s.desk = None
         s.env = {'HOME': s.h, 'XDG_RUNTIME_DIR': f'{s.t}/run', 'MERIDIAN_AGENTS': f'{s.t}/agents', 'MERIDIAN_PROXY': f'http://127.0.0.1:{s.port}', 'SSL_CERT_FILE': f'{CERT}/ca.pem', 'PATH': os.environ['PATH'], 'NO_PROXY': '127.0.0.1', 'MERIDIAN_OPENCLAW': os.environ.get('MERIDIAN_OPENCLAW', f'{HERE}/../build/openclaw'), 'MERIDIAN_DEVTOOLS': os.environ.get('MERIDIAN_DEVTOOLS', f'{HERE}/../build/devtools')}
         if desk: s.desk = Popen([B, 'server'], env={**s.env, 'MERIDIAN_TEST': '1000x700'}, stdin=-1, stdout=-1, stderr=-3, text=True, bufsize=1, **U); time.sleep(0.4)
@@ -289,7 +289,19 @@ def remote():
         if not p.ask(op='hello')['push']: break
         time.sleep(0.1)
     ok('and that one is done, until the phone says stop', got and read(got[0])['title'] == 'Your agent is done' and not p.ask(op='hello')['push'], got); b.close(); srv.shutdown()
-G = [phone, remote, work, trouble, key, subscription, chatgpt, limits, alone, permission, control, attack, screen, others, outside, auto, command]
+def routines():
+    old = {'id': 'due1', 'name': 'Due', 'text': 'do files', 'when': {'every': 'day', 'at': time.strftime('%H:%M', time.localtime(time.time() - 60)), 'day': 1}, 'on': True, 'made': 1, 'ran': 1, 'files': 'home', 'mode': 'smart', 'net': False, 'allow': []}
+    b = Box(more={'agents/routines/due1.json': json.dumps(old), 'agents/routines/off1.json': json.dumps({**old, 'id': 'off1', 'name': 'Off', 'on': False})}); names = lambda: {r['name']: r for r in b.ask(op='routines')['routines']}; ok('reads what is there', set(names()) == {'Due', 'Off'}, names())
+    m, it, asks, say = b.do('do learn', ['no'], mode='free'); ok('an agent cannot make one by itself', len(asks) == 1 and 'do files' in asks[0]['detail'] and not asks[0].get('covers') and 'Morning list' not in names(), (asks, say)); m, it, asks, say = b.do('do learn', ['once']); r = names().get('Morning list', {}); ok('one the user agrees to is kept', r.get('words') == 'Monday to Friday at 07:30' and r['next'] > time.time(), r)
+    j = b.ask(op='routine_run', id=r['id']); m, it, asks = b.follow(j['id'], ['once'] * 9); ok('runs as a task with its own review', m['title'] == 'Morning list' and m['routine'] == r['id'] and m['changes'] > 0 and 'oat' not in real(b, 'Documents/notes.md'), (j, m))
+    w = {'name': 'Web', 'text': 'do web', 'when': {'every': 'none'}}; id = b.ask(op='routine_save', routine=w)['id']; _, _, a1 = b.follow(b.ask(op='routine_run', id=id)['id'], ['always']); _, _, a2 = b.follow(b.ask(op='routine_run', id=id)['id']); ok('remembers what it may do', len(a1) == 1 and not a2, (a1, a2))
+    b.ask(op='routine_save', routine={**w, 'id': id, 'text': 'do web '}); _, _, a3 = b.follow(b.ask(op='routine_run', id=id)['id']); b.ask(op='routine_save', routine={**w, 'id': id, 'text': 'Now do web'}); _, _, a4 = b.follow(b.ask(op='routine_run', id=id)['id']); ok('until it is told something else', not a3 and len(a4) == 1, (a3, a4)); bad = [b.ask(op='routine_save', routine={**w, **x}) for x in ({'name': ' '}, {'text': ''}, {'when': {'every': 'minute'}}, {'when': {'every': 'day', 'at': '25:00'}})]; ok('refuses what makes no sense', all('error' in x for x in bad), bad)
+    d = f'{b.t}/agents/lesson'; os.makedirs(d); open(f'{d}/lesson.json', 'w').write('{"steps": [{"k": "click", "text": "Clicked the button “Go”", "in": "Files"}], "files": []}'); subprocess.run(['chown', '-R', '1000:1000', d]) if U else 0; j = b.ask(op='lesson'); r = b.ask(op='learn', text='do hello', steps=j['steps'], files=['New file: a']); m, it, _ = b.follow(r['id']); ok('hands over what was shown, then forgets it', 'Clicked the button “Go” (in Files)' in it[0]['text'] and 'New file: a' in it[0]['text'] and not os.path.exists(d), it[:1])
+    for _ in range(300):
+        if names()['Due'].get('last'): break
+        time.sleep(0.1)
+    n = names(); m, it, _ = b.follow(n['Due']['last']['task']) if n['Due'].get('last') else ({}, [], 0); ok('starts by itself when it is due', m.get('title') == 'Due' and m['status'] == 'done' and 'last' not in n['Off'], n); time.sleep(16); ok('and only once', names()['Due']['last'] == n['Due']['last']); b.ask(op='routine_delete', id='due1'); b.d.kill(); b.d.wait(); os.remove(f'{b.t}/run/agents.sock'); b.start(); ok('what is deleted stays deleted', 'Due' not in names() and 'Off' in names(), names()); b.close()
+G = [routines, phone, remote, work, trouble, key, subscription, chatgpt, limits, alone, permission, control, attack, screen, others, outside, auto, command]
 def go(f):
     R.out = []; t = time.time()
     try: f()

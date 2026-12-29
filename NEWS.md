@@ -6,3 +6,5 @@
 - Wi-Fi, sound, Bluetooth, brightness and sleep, for real computers.
 - Hold Super and V and talk to your agent. Your voice stays on this computer.
 - Your phone gets notifications, sends and fetches files, shares the clipboard, and can be talked to.
+- Timeline: ask "the notes I had open on Tuesday". It is off until you turn it on, and stays on this computer.
+- Teach by showing: do a job once, and your agent can do it from then on, by hand or at set times.

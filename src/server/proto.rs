@@ -235,7 +235,7 @@ impl Srv {
             Obj::Shm => { self.send(c, id, 0, a().u(0)); self.send(c, id, 0, a().u(1)); }
             Obj::Seat => { self.send(c, id, 0, a().u(3)); if ver >= 2 { self.send(c, id, 1, a().s("seat0")); } }
             Obj::Output => self.send_output(c, id, ver),
-            Obj::Shell => { let t = self.shared_config(); self.send(c, id, 0, a().s(&t)); }
+            Obj::Shell => { let t = self.shared_config(); self.send(c, id, 0, a().s(&t)); if self.sh.lesson.is_some() { self.send(c, id, 3, a().u(1)); } }
             _ => {}
         }
     }

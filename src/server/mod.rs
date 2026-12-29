@@ -1,5 +1,6 @@
 //! Window server: owns the screen and input, speaks Wayland to apps, and draws the desktop shell.
 mod backend;
+pub mod lesson;
 mod proto;
 pub mod shell;
 use crate::config::{Config, Theme};
@@ -435,7 +436,7 @@ impl Srv {
         let shell = self.buttons == 0 && self.shell_motion();
         if self.buttons > 0 && self.sh.pressed { self.shell_motion(); return; }
         let on = self.strip().is_some_and(|r| r.contains(self.mx, self.my)); if on != self.sh.strip_hot { self.sh.strip_hot = on; if let Some(r) = self.strip() { self.damage_r(r.inset(-2.0)); } }
-        if shell || (on && self.buttons == 0) { self.ptr_leave(); self.set_cursor(1); return; }
+        if shell || (on && self.buttons == 0) || (self.buttons == 0 && self.lesson_hover()) { self.ptr_leave(); self.set_cursor(1); return; }
         if self.buttons == 0 && !self.popups.iter().any(|_| true) {
             if self.cfg.get("window.focus") == "hover" { if let Some(s) = self.frame_at().map(|w| w.sid) { if self.kb_focus != Some(s) { self.focus_to(Some(s), false); } } }
             if let Some(w) = self.frame_at() {
@@ -477,6 +478,7 @@ impl Srv {
             if b == 0x111 { self.remember(); } self.sh.right = (b == 0x111).then(Instant::now);
             let dbl = self.last_click.0.elapsed() < Duration::from_millis(400) && (self.last_click.1 - self.mx).abs() + (self.last_click.2 - self.my).abs() < 6.0;
             self.last_click = (if dbl { self.start } else { Instant::now() }, self.mx, self.my);
+            if self.lesson_press() { self.sh.pressed = true; return; } if self.sh.lesson.is_some() { self.lesson_click(b, dbl); }
             if self.shell_press(b) { self.sh.pressed = true; return; }
             // clicking elsewhere dismisses client menus
             if !self.popups.is_empty() && !self.surface_at(self.mx, self.my).is_some_and(|h| self.popups.contains(&self.root_of(h.0))) {
@@ -520,7 +522,7 @@ impl Srv {
         if down && m == 0 { if self.sh.hold == 0 { self.sh.hold = k; } let mine = self.shell_key(k); if !self.sh.listening() { self.sh.hold = 0; } if mine { self.eaten.insert(k); return; } }
         if !down && k == self.sh.hold && self.sh.listening() { self.sh.hush(false); self.damage_all(); }
         if !down && self.eaten.remove(&k) { return; }
-        if self.locked() { return; }
+        if self.locked() { return; } if down && m == 0 && self.sh.lesson.is_some() { self.lesson_key(k); }
         if let Some(s) = self.kb_focus {
             let c = self.surfs[&s].client; let (n, t) = (self.bump(), self.now());
             for o in self.objs_of(c, |o| matches!(o, Obj::Keyboard)) { self.send(c, o, 3, a().u(n).u(t).u(k).u(down as u32)); }
@@ -589,7 +591,7 @@ impl Srv {
         if let Some(f) = self.snap_hint { let wa = self.work_area(); let r = rect(wa.x + wa.w * f[0], wa.y + wa.h * f[1], wa.w * f[2], wa.h * f[3]).inset(8.0); cv.rrect(r, 14.0, alpha(self.th.accent, 0.28)); cv.stroke_rrect(r, 14.0, 2.0, alpha(self.th.accent, 0.9)); }
         self.draw_shell(cv, full);
         for p in &self.popups { if let Some(o) = self.origin(*p) { self.draw_tree(cv, *p, o.0, o.1, 0.0); } }
-        self.draw_strip(cv);
+        self.draw_strip(cv); self.draw_lesson(cv);
         self.draw_cursor(cv);
     }
     fn cv_rect(&self, r: Rect) -> IRect { let s = self.scale; IRect::new((r.x * s).ceil() as i32, (r.y * s).ceil() as i32, ((r.x + r.w) * s).floor() as i32, ((r.y + r.h) * s).floor() as i32) }

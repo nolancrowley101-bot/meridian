@@ -92,7 +92,7 @@ impl Ui {
         let mut cs = std::mem::take(&mut self.controls); cs.sort_by(|a, b| (a.0.w * a.0.h).total_cmp(&(b.0.w * b.0.h)));
         for (r, k, l) in cs { let mut t = vec![]; said.retain(|(q, s)| { let i = r.contains(q.cx(), q.cy()); if i { t.push((*q, s.clone())); } !i }); let t = lines(t); let (k, by) = if k == "button" && l.is_empty() && t.len() > 1 && r.h > 110.0 { ("area".to_string(), "\u{23ce}") } else { (k, " ") }; let t = t.into_iter().map(|x| x.1).collect::<Vec<_>>().join(by); out.push((r, k, if l.is_empty() || !t.is_empty() && l.starts_with('=') { t + l.trim_start_matches('=') } else { l })); }
         out.extend(lines(said).into_iter().map(|(r, s)| (r, "text".into(), s))); out.sort_by(|a, b| ((a.0.cy() / 8.0).round(), a.0.x).partial_cmp(&((b.0.cy() / 8.0).round(), b.0.x)).unwrap());
-        let mut s = String::new(); for (r, k, l) in out { let l: String = l.chars().filter(|c| !c.is_control() && *c != '\u{200b}').take(if k == "area" { 8000 } else { 400 }).collect(); if s.len() > 50_000 { break; } s += &format!("{k}\t{l}\t{:.0}\t{:.0}\n", if k == "text" { r.x + 4.0 } else { r.cx() }, r.cy()); } s
+        let mut s = String::new(); for (r, k, l) in out { let l: String = l.chars().filter(|c| !c.is_control() && *c != '\u{200b}').take(if k == "area" { 8000 } else { 400 }).collect(); if s.len() > 50_000 { break; } s += &format!("{k}\t{l}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\n", if k == "text" { r.x + 4.0 } else { r.cx() }, r.cy(), r.w, r.h); } s
     }
     pub fn ring(&mut self, r: Rect, rad: f32) { let c = self.t.accent; self.cv.stroke_rrect(r.inset(-3.0), rad + 3.0, 2.0, alpha(c, 0.8)); }
     pub fn text(&mut self, x: f32, y: f32, size: f32, w: Weight, c: Color, s: &str) -> f32 { self.cv.text(x, y, size, w, c, s) }
@@ -183,7 +183,7 @@ impl Ui {
 
     /// Single-line text input. Returns (changed, submitted).
     pub fn field(&mut self, r: Rect, key: &str, v: &mut String, hint: &str, secret: bool) -> (bool, bool) {
-        let id = hash(key); let hot = self.over(r); if self.blocked == 0 { self.order.push(id); } self.note(r, if self.focus == Some(id) { "field, active" } else { "field" }, if v.is_empty() { "= (empty)" } else { "" }); if hot { self.cursor = 9; }
+        let id = hash(key); let hot = self.over(r); if self.blocked == 0 { self.order.push(id); } self.note(r, match (secret, self.focus == Some(id)) { (true, true) => "password, active", (true, _) => "password", (_, true) => "field, active", _ => "field" }, if v.is_empty() { "= (empty)" } else { "" }); if hot { self.cursor = 9; }
         let chars: Vec<char> = v.chars().collect(); let mut shown: String = if secret { "•".repeat(chars.len()) } else { v.clone() }; let inner = rect(r.x + 10.0, r.y, r.w - 20.0, r.h); let wpre = |s: &str, n: usize| font::width(&s.chars().take(n).collect::<String>(), 14.0, Weight::Regular);
         let was = self.focus == Some(id);
         if self.pressed && self.blocked == 0 { if hot { self.used = true; self.held = Some(id); self.focus = Some(id); let x = self.mouse.0 - inner.x + if was { self.edit.off } else { 0.0 }; let i = (0..=chars.len()).min_by(|a, b| (wpre(&shown, *a) - x).abs().total_cmp(&(wpre(&shown, *b) - x).abs())).unwrap_or(0); if self.dbl { self.edit.anchor = 0; self.edit.cur = chars.len(); self.held = None; } else { self.edit.cur = i; self.edit.anchor = i; } } else if was { self.focus = None; } }

@@ -60,7 +60,7 @@ pub struct Shell {
     hw: [crate::json::J; 4], osd: Option<(&'static str, f32, Instant)>, woke: String, told: [String; 3],
     /// Listening to the microphone: 0 not, 1 yes, 2 turning speech into words. The key that is held, and what came out of it.
     hear: u8, pub hold: u32, heard: Arc<Mutex<Option<Result<String, String>>>>,
-    log: crate::timeline::Log,
+    log: crate::timeline::Log, pub lesson: Option<super::lesson::Lesson>,
 }
 
 fn tm(off_months: i32) -> (libc::tm, libc::tm) {
@@ -110,7 +110,7 @@ impl Shell {
     }
     pub fn new() -> Shell {
         Shell { over: Over::None, lock: None, apps: load_apps(), toasts: vec![], past: vec![], hot_btn: None, super_alone: false, binds: HashMap::new(), record: None, bar_shown: false, dock_in: false, dock_since: Instant::now() - Duration::from_secs(9), dock_along: 0.0, corner: 0, drag: None, last_ws: 0, put_away: vec![], load: (0.0, 0.0, 0, 0), pressed: false, last_input: Instant::now(), right: None, shot: None, strip: None, strip_hot: false, strip_at: None, hover: None, dock_hover: None, bar_hover: None, clock: String::new(), date: String::new(), date_short: String::new(),
-            opened: Instant::now(), net: String::new(), batt: None, polled: Instant::now() - Duration::from_secs(9), dock_shown: false, files: vec![], linux_n: 0, watch: watch(), agents: None, hw: Default::default(), osd: None, woke: String::new(), told: Default::default(), hear: 0, hold: 0, heard: Default::default(), log: Default::default() }
+            opened: Instant::now(), net: String::new(), batt: None, polled: Instant::now() - Duration::from_secs(9), dock_shown: false, files: vec![], linux_n: 0, watch: watch(), agents: None, hw: Default::default(), osd: None, woke: String::new(), told: Default::default(), hear: 0, hold: 0, heard: Default::default(), log: Default::default(), lesson: None }
     }
     pub fn animating(&self) -> bool { (self.opened.elapsed() < Duration::from_millis(140) && !matches!(self.over, Over::None)) || self.toasts.iter().any(|t| { let e = t.t.elapsed().as_millis(); e < 180 || e > 4800 }) }
     pub fn next_tick(&self) -> i32 { if self.hear == 0 && self.osd.is_none() && self.toasts.is_empty() && self.lock.as_ref().is_none_or(|l| l.wait.is_none()) { 1000 } else { 100 } }
@@ -560,7 +560,7 @@ impl Srv {
         if let Err(e) = c.spawn() { self.notify("Could not open the app", &format!("{prog}: {e}")); }
     }
     pub fn command(&mut self, l: &str) {
-        let (c, r) = l.split_once(' ').unwrap_or((l, "")); let (p, rest) = r.split_once(' ').unwrap_or((r, "")); let sid: Sid = p.parse().unwrap_or(0);
+        let (c, r) = l.split_once(' ').unwrap_or((l, "")); let (p, rest) = r.split_once(' ').unwrap_or((r, "")); let sid: Sid = p.parse().unwrap_or(0); self.lesson_did(c, r);
         match c {
             "launch" => {
                 let exec = self.sh.apps.iter().find(|a| a.id == p).map(|a| a.exec.clone()).unwrap_or_default();
@@ -628,6 +628,7 @@ impl Srv {
                 let name = if r == "next" { let all: Vec<String> = crate::config::LAYOUTS.iter().map(|l| l.0.to_string()).chain(self.cfg.layouts().into_iter().map(|l| l.0)).collect(); let i = self.cfg.layout_name().and_then(|n| all.iter().position(|a| *a == n)).map_or(0, |i| (i + 1) % all.len()); all[i].clone() } else { r.to_string() };
                 if self.cfg.use_layout(&name) { let _ = self.cfg.save(); self.apply_config(false); if p == "next" { self.notify("Desktop layout", &name.replace('_', " ")); } }
             }
+            "teach" => self.teach(r),
             "toggle" => { let v = if p == "theme" { if self.th.dark { "light" } else { "dark" } } else if self.cfg.on(p) { "false" } else { "true" }; self.set(p, v) }
             "notify" => { let (t, b) = r.split_once('|').unwrap_or((r, "")); self.notify(t, b) }
             "clipboard" => self.clipboard(p),
@@ -694,10 +695,16 @@ impl Srv {
             if let Some(b) = self.btn_rects(w).first().filter(|_| w.deco != Deco::Client) { s += &format!("  button \"close window\" {:.0},{:.0}\n", b.cx(), b.cy()); }
             if w.about.is_empty() { s += "  (this app does not describe itself; ask for a picture)\n"; }
             // anything behind another window cannot be clicked, so leave it out
-            for l in w.about.lines() { let p: Vec<&str> = l.split('\t').collect(); if let [k, t, x, y] = p[..] { let (x, y) = (w.r.x + x.parse().unwrap_or(0.0), w.r.y + y.parse().unwrap_or(0.0)); if self.wins.iter().rev().filter(|o| self.visible(o)).take_while(|o| o.sid != w.sid).any(|o| o.r.contains(x, y)) { continue; } if k == "area" { s += &format!("  area {x:.0},{y:.0}:\n{}", t.split('\u{23ce}').map(|l| format!("    | {l}\n")).collect::<String>()); } else { s += &format!("  {k} \"{t}\" {x:.0},{y:.0}\n"); } } }
+            for l in w.about.lines() { let p: Vec<&str> = l.split('\t').collect(); if let [k, t, x, y, ..] = p[..] { let (x, y) = (w.r.x + x.parse().unwrap_or(0.0), w.r.y + y.parse().unwrap_or(0.0)); if self.wins.iter().rev().filter(|o| self.visible(o)).take_while(|o| o.sid != w.sid).any(|o| o.r.contains(x, y)) { continue; } if k == "area" { s += &format!("  area {x:.0},{y:.0}:\n{}", t.split('\u{23ce}').map(|l| format!("    | {l}\n")).collect::<String>()); } else { s += &format!("  {k} \"{t}\" {x:.0},{y:.0}\n"); } } }
         }
         s
     }
+    pub fn untoast(&mut self, t: &str) { self.sh.toasts.retain(|x| x.title != t); }
+    /// A way for work on the side to give the desktop something to do.
+    pub fn todo(&self) -> impl Fn(String) + Send + 'static { let w = self.sh.watch.clone(); move |c| w.todo.lock().unwrap().push(c) }
+    /// The menu entry under the pointer, and whether something of the desktop itself is open.
+    pub fn shell_word(&self) -> Option<String> { let Over::Menu { items, .. } = &self.sh.over else { return None }; items.iter().zip(self.over_hits()).find(|(i, h)| h.0.contains(self.mx, self.my) && i.label != "-").map(|x| x.0.label.clone()) }
+    pub fn shell_busy(&self) -> bool { !matches!(self.sh.over, Over::None) || self.toast_at().is_some() || (self.has_bar() && self.bar_up() && self.my < BAR) || self.dock_layout().0.contains(self.mx, self.my) }
     fn agents_live(&self) -> Vec<&crate::json::J> { self.sh.agents.iter().flatten().filter(|t| ["working", "asking"].contains(&t["status"].str())).collect() }
     /// Tell the user when an agent needs them or has finished, unless they are already looking.
     fn agents_tick(&mut self) {

@@ -119,6 +119,9 @@ fn special(cv: &mut Canvas, c: char, r: Rect, col: Color) -> bool {
     let u = c as u32; let f = match c { '█' => r, '▀' => rect(r.x, r.y, r.w, r.h / 2.0), '▌' => rect(r.x, r.y, r.w / 2.0, r.h), '▐' => rect(r.x + r.w / 2.0, r.y, r.w / 2.0, r.h), '░' | '▒' | '▓' => { cv.fill(r, alpha(col, (u - 0x2590) as f32 * 0.25)); return true } '▁'..='▇' => { let h = r.h * (u - 0x2580) as f32 / 8.0; rect(r.x, r.bottom() - h, r.w, h) } '▉'..='▏' => rect(r.x, r.y, r.w * (0x2590 - u) as f32 / 8.0, r.h), _ => return false };
     cv.fill(f, col); true
 }
+/// Is a program reading a line that it does not show, such as a password?
+fn quiet(fd: i32) -> bool { let mut m: libc::termios = unsafe { std::mem::zeroed() }; let ok = unsafe { libc::tcgetattr(fd, &mut m) } == 0; ok && m.c_lflag & libc::ICANON != 0 && m.c_lflag & libc::ECHO == 0 }
+
 impl App for Terminal {
     fn title(&self) -> String { let t = &self.tabs[self.cur].vt.title; if t.is_empty() { "Terminal".into() } else { t.clone() } }
     fn raw_keys(&self) -> bool { true }
@@ -136,6 +139,8 @@ impl App for Terminal {
     }
     fn frame(&mut self, ui: &mut Ui) {
         let t = ui.t.clone(); let bg = if t.dark { rgb(0x16181d) } else { rgb(0xfcfcfd) }; let fgd = if t.dark { rgb(0xdfe3ea) } else { rgb(0x23272f) }; ui.cv.clear(bg);
+        // a program that asks for a password turns off the echo; whoever writes down what is typed has to know
+        if ui.describe && self.tabs.get(self.cur).is_some_and(|t| quiet(t.fd)) { ui.note(rect(0.0, HEADER, ui.w, ui.h - HEADER), "password, active", ""); }
         // header doubles as the tab strip
         let (l, r) = ui.insets(); let head = rect(0.0, 0.0, ui.w, HEADER); ui.cv.fill(head, t.side); let mut close = None; let n = self.tabs.len();
         if n == 1 { let s = self.title(); ui.cv.text_in(rect(l.max(r) + 40.0, 0.0, ui.w - 2.0 * l.max(r) - 80.0, HEADER), Align::Center, 13.0, Weight::Medium, t.dim, &s); }
