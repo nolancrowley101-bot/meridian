@@ -88,6 +88,7 @@ pub fn load_apps() -> Vec<App> {
     let has = |p: &str| ["usr/bin", "bin"].iter().any(|d| std::fs::symlink_metadata(format!("/linux/{d}/{p}")).is_ok()); let t = |id: &str, name: &str, words: &str, c: &str| App { id: id.into(), name: name.into(), words: words.into(), exec: format!("terminal {c}"), icon: None };
     if has("bash") { v.push(t("devshell", "Developer Shell", "bash python java node git gcc linux command console", "exec linux-run")); }
     if std::env::var_os("MERIDIAN_ROOM").is_none() { if has("claude") { v.push(t("claude-code", "Claude Code", "ai coding agent anthropic developer", "claude")); } if has("codex") { v.push(t("codex", "Codex", "ai coding agent openai chatgpt developer", "codex")); } }
+    if std::env::var_os("MERIDIAN_ROOM").is_none() { crate::gfx::icons::forget_made(); for j in crate::apps::made::all() { v.push(b(j["id"].str(), j["name"].str(), &format!("{} my app", j["about"].str().to_lowercase()))); } }
     for e in std::fs::read_dir("/linux/usr/share/applications").into_iter().flatten().flatten() {
         let Ok(t) = std::fs::read_to_string(e.path()) else { continue };
         let main = t.split("\n[").next().unwrap_or("");
@@ -568,7 +569,7 @@ impl Srv {
                 if !exec.is_empty() { let w: Vec<&str> = exec.split(' ').collect(); return self.spawn(w[0], &w[1..]); }
                 // one Settings, Software or Activity window is enough: bring the existing one forward
                 if p == "agents" { if let Some(s) = self.wins.iter().rev().find(|w| w.mapped && w.app == p).map(|w| w.sid) { self.activate(s); if !rest.is_empty() { self.command(&format!("menu {s} arg {rest}")); } return; } }
-                if ["settings", "store", "monitor", "calculator", "installer", "welcome", "timeline"].contains(&p) && rest.is_empty() { if let Some(s) = self.wins.iter().rev().find(|w| w.mapped && w.app == p).map(|w| w.sid) { return self.activate(s); } }
+                if (p.starts_with("my-") || ["settings", "store", "monitor", "calculator", "installer", "welcome", "timeline"].contains(&p)) && rest.is_empty() { if let Some(s) = self.wins.iter().rev().find(|w| w.mapped && w.app == p).map(|w| w.sid) { return self.activate(s); } }
                 let me = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or("/usr/bin/meridian".into()); let mut v = vec!["app", p]; if !rest.is_empty() { v.push(rest); } self.spawn(&me, &v);
             }
             "start" => self.start_app(r, ""),
@@ -629,6 +630,9 @@ impl Srv {
                 if self.cfg.use_layout(&name) { let _ = self.cfg.save(); self.apply_config(false); if p == "next" { self.notify("Desktop layout", &name.replace('_', " ")); } }
             }
             "teach" => self.teach(r),
+            "change-app" => { if let Some(s) = self.wins.iter().find(|w| w.mapped && w.app == p).map(|w| w.sid) { self.activate(s); self.command(&format!("menu {s} change")); } else { self.command(&format!("launch {p} change")); } }
+            // an app was made, changed or removed. A new one goes into the dock; a changed one starts again if it is open
+            "apps" => { self.sh.apps = load_apps(); let pins: Vec<String> = self.cfg.get("dock.pins").split(',').map(String::from).collect(); if p.starts_with("my-") && self.sh.apps.iter().any(|a| a.id == p) { if rest == "new" && !pins.iter().any(|x| x == p) { self.command(&format!("pin {p}")); } if let Some(s) = self.wins.iter().find(|w| w.mapped && w.app == p).map(|w| w.sid) { self.command(&format!("menu {s} again")); } } else if pins.iter().any(|x| x.starts_with("my-") && !self.sh.apps.iter().any(|a| a.id == *x)) { let v: Vec<String> = pins.into_iter().filter(|x| !x.starts_with("my-") || self.sh.apps.iter().any(|a| a.id == *x)).collect(); self.set("dock.pins", &v.join(",")); } self.apply_config(false); self.damage_all(); }
             "toggle" => { let v = if p == "theme" { if self.th.dark { "light" } else { "dark" } } else if self.cfg.on(p) { "false" } else { "true" }; self.set(p, v) }
             "notify" => { let (t, b) = r.split_once('|').unwrap_or((r, "")); self.notify(t, b) }
             "clipboard" => self.clipboard(p),
@@ -679,6 +683,8 @@ impl Srv {
         log.tick(w.map(|w| crate::timeline::Front { app: &w.app, name, title: &w.title, doc: &w.doc, pid }), idle, &self.cfg); self.sh.log = log;
     }
     pub fn start_app(&mut self, app: &str, arg: &str) {
+        // an agent tries out an app it is writing, on its own desktop
+        if app == "made" && std::env::var_os("MERIDIAN_ROOM").is_some() { return self.command(&format!("launch made {arg}")); }
         let Some(a) = self.find_app(app) else { return };
         if a.exec.is_empty() || a.exec.starts_with("terminal ") { self.command(format!("launch {} {arg}", a.id).trim()) } else { let mut w: Vec<&str> = a.exec.split(' ').collect(); if !arg.is_empty() { w.push(arg); } self.spawn(w[0], &w[1..]) }
     }

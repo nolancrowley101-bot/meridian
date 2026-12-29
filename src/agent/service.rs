@@ -8,6 +8,7 @@ use super::{mcp, review, routine, tools};
 use crate::config::Config;
 use crate::json::{base64, J};
 use crate::jo;
+use crate::apps::made;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -84,7 +85,7 @@ impl Task {
     fn close(&self) { let r = lock(&self.room).take(); if let Some(r) = r { r.close(); } }
 
     fn conf(&self) -> Conf {
-        let (files, net) = { let s = lock(&self.st); (s.files.clone(), s.net) }; let c = Config::load(); Conf { files, store: self.dir(), net, exec: String::new(), theme: format!("theme = {}\naccent = {}\nwallpaper = {}\n", c.get("theme"), c.get("accent"), if c.get("wallpaper").starts_with('/') { "meridian" } else { c.get("wallpaper") }) }
+        let (files, net) = { let s = lock(&self.st); (s.files.clone(), s.net) }; let c = Config::load(); Conf { files, store: self.dir(), net, exec: String::new(), app: String::new(), theme: format!("theme = {}\naccent = {}\nwallpaper = {}\n", c.get("theme"), c.get("accent"), if c.get("wallpaper").starts_with('/') { "meridian" } else { c.get("wallpaper") }) }
     }
     fn room(&self) -> Result<Arc<Room>, String> {
         *lock(&self.used) = Instant::now(); let conf = self.conf(); let mut r = lock(&self.room); if let Some(x) = r.as_ref().filter(|x| x.alive()) { return Ok(x.clone()); }
@@ -291,7 +292,9 @@ fn permit(t: &Task, i: usize, name: &str, input: &J, off: &Flag) -> Result<(), (
     let end = |st: &str, out: &str| t.edit(i, |j| { j.set("state", st); j.set("out", super::work::trim(out, 12_000)); });
     // only what the user typed here counts as said by them, not what arrives through a schedule or a chat
     let (mode, said, allow) = { let s = lock(&t.st); (s.mode.clone(), if s.key.is_empty() || s.key.contains(":m-") { s.log.iter().filter(|i| i.j["k"].str() == "user").map(|i| i.j["text"].str()).collect::<Vec<_>>().join("\n") } else { String::new() }, s.allow.clone()) };
-    match tools::check(name, input, &mode, &said) {
+    // an app that cannot work is sent back before the user is asked about it
+    let sound = || if name == "install_app" { t.room()?.call(jo! {"op": "bundle", "path": input["folder"].str()}, &mut |_| {}).map(|_| ()) } else { Ok(()) };
+    match tools::check(name, input, &mode, &said).and_then(|a| sound().map(|_| a)) {
         Err(e) => { end("failed", &e); Err((e, true)) }
         Ok(Some(a)) if a.rule.is_empty() || !allow.contains(&a.rule) => match ask(t, i, jo! {"what": &a.what, "detail": &a.detail, "covers": &a.covers}, off) {
             Err(_) => { end("stopped", ""); Err(("Stopped by the user before this ran.".into(), false)) }
@@ -355,6 +358,7 @@ fn run(t: &Task, i: usize, name: &str, q: &J, off: &Flag) -> Done {
         }
         "ask_person" => { let a = ask(t, i, jo! {"what": tools::plain(s("question"), 4000), "question": true, "options": J::Arr(q["options"].arr().iter().take(6).map(|o| J::from(tools::plain(o.str(), 200))).collect())}, off)?; let a = a["text"].str(); ok(if a.is_empty() { "The user did not want to answer. Use your own judgment.".into() } else { format!("The user answered: {a}") }) }
         "remember" => { let n = tools::plain(s("note"), 500).replace('\n', " "); let _ = std::fs::create_dir_all(claw::book()); std::fs::OpenOptions::new().append(true).create(true).open(notes()).and_then(|mut f| f.write_all(format!("- {n}\n").as_bytes())).map_err(|e| e.to_string())?; ok("Saved.".into()) }
+        "app_guide" => ok(crate::apps::made::GUIDE.into()), "install_app" => { let b = t.room()?.call(jo! {"op": "bundle", "path": s("folder")}, &mut |_| {})?; ok(install(&q, &b["files"], &t.id)?) }
         "save_routine" => { let (f, n, m) = { let s = lock(&t.st); (s.files.clone(), s.net, s.mode.clone()) }; routine::save(&jo! {"name": s("name"), "text": s("instructions"), "when": q, "files": f, "net": n, "mode": m})?; ok("Saved. The user finds it in the Agents app under Routines.".into()) }
         n if n.starts_with("mcp_") => { mcp::call(n, q, off) }
         _ => Err("Unknown tool.".into()),
@@ -382,6 +386,20 @@ fn say(t: &Arc<Task>, q: &J) -> Result<(), String> {
     }
     if !m.pics.is_empty() { super::web::forget_code(); j.set("pics", m.pics.iter().map(|p| J::from(p.as_str())).collect::<Vec<J>>()); if !sees { m.pics.clear(); m.about = "The user added a picture, but this model is set up without pictures, so it was not sent.".into(); j.set("unseen", true); } }
     t.add(j); t.with(|s| s.queue.push(m)); let r = go(t, false); if r.is_err() { t.with(|s| { s.queue.pop(); s.log.pop(); }); } t.save(); r
+}
+/// Put an app where the user finds it. The code it had before stays next to it, and so does what is saved in it.
+fn install(q: &J, files: &J, by: &str) -> Result<String, String> {
+    tools::app_look(q)?; let (name, e) = (q["name"].str().trim(), |e: std::io::Error| format!("The app could not be installed: {e}")); let id = tools::app_id(name); let d = format!("{}/{id}", made::dir()); let there = !made::info(&id)["name"].str().is_empty(); let new = format!("{d}/code.new"); let _ = std::fs::remove_dir_all(&new); std::fs::create_dir_all(&new).map_err(e)?;
+    for f in files.arr() { let p = std::path::Path::new(f["name"].str()); if p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) { return Err("The app's files have names that cannot be used.".into()); } let p = std::path::Path::new(&new).join(p); std::fs::create_dir_all(p.parent().unwrap()).map_err(e)?; std::fs::write(&p, crate::json::unbase64(f["b"].str())).map_err(e)?; }
+    let side = |k: &str| q[k].int().clamp(0, 1600); let j = jo! {"name": name, "about": tools::plain(q["description"].str(), 300), "icon": q["icon"].str(), "color": q["color"].str(), "net": q["internet"].on(), "width": side("width"), "height": side("height"), "by": by, "made": now()};
+    let _ = std::fs::remove_dir_all(format!("{d}/code.old")); if there { std::fs::rename(format!("{d}/code"), format!("{d}/code.old")).map_err(e)?; } std::fs::rename(&new, format!("{d}/code")).and_then(|_| std::fs::write(format!("{d}/app.json"), j.to_string())).map_err(e)?;
+    let _ = crate::client::desktop(&format!("apps {id}{}", if there { "" } else { " new" }), ""); Ok(format!("Installed as {id}. The user finds “{name}” in the dock and the launcher."))
+}
+/// Start a task that makes an app, or changes one.
+fn make(q: &J, id: &str) -> Result<J, String> {
+    let i = made::info(id); if !id.is_empty() && (!id.starts_with("my-") || i["name"].str().is_empty()) { return Err("That app is gone.".into()); } let text = q["text"].str().trim(); if text.is_empty() { return Err("Say what the app should do.".into()); }
+    let about = format!("The user wants {}. Read app_guide first and follow it. Decide small things yourself; ask with ask_person only if you cannot know what they want. When it is installed, tell the user in one or two sentences what it can do.", if id.is_empty() { "a small app of their own, which does not exist yet".to_string() } else { format!("one of their apps to be different. Its code is in /run/apps/{id}/, which you can only read. It was installed with this: {i}. Install the new version under the same name, and keep what is saved in it readable") });
+    let mut n = jo! {"op": "new", "text": if id.is_empty() { format!("Make me an app: {text}") } else { format!("Change my app “{}”: {text}", i["name"].str()) }, "about": about, "files": "none"}; if !q["net"].is_null() { n.set("net", q["net"].on()); } answer(&n)
 }
 /// Start a routine: a task of its own, with the rules it was saved with and what the user has allowed it for good.
 pub fn routine(id: &str) -> Result<String, String> {
@@ -413,6 +431,9 @@ pub fn answer(q: &J) -> Result<J, String> {
         "picture" => { let n = q["name"].str(); let t = find(q)?; if !lock(&t.st).log.iter().any(|i| i.j["pics"].arr().iter().any(|p| p.str() == n)) { return Err("That picture is gone.".into()); } let b = std::fs::read(format!("{}/{n}", t.dir())).map_err(|_| "That picture is gone.")?; Ok(jo! {"image": base64(&b), "type": kind(&b).map_or("", |k| k.0)}) }
         "input" => { let t = find(q)?; let r = lock(&t.room).clone().ok_or("The agent's desktop is closed.")?; r.call(jo! {"op": "act", "actions": &q["actions"], "picture": false}, &mut |_| {})?; ok() }
         "routines" => Ok(jo! {"routines": routine::all()}), "routine_save" => Ok(jo! {"id": routine::save(&q["routine"])?}), "routine_delete" => { routine::remove(q["id"].str())?; ok() } "routine_run" => Ok(jo! {"id": routine(q["id"].str())?}),
+        "apps" => Ok(jo! {"apps": made::all()}), "app_new" => make(q, ""), "app_change" => if q["id"].str().is_empty() { Err("Say which app.".into()) } else { make(q, q["id"].str()) },
+        "app_set" => { let id = q["id"].str(); let mut j = made::info(id); if !id.starts_with("my-") || id.contains('/') || j["name"].str().is_empty() { return Err("That app is gone.".into()); } j.set("net", q["net"].on()); std::fs::write(format!("{}/{id}/app.json", made::dir()), j.to_string()).map_err(|e| e.to_string())?; let _ = crate::client::desktop(&format!("apps {id}"), ""); ok() }
+        "app_remove" => { let id = q["id"].str(); if !made::all().iter().any(|j| j["id"].str() == id) { return Err("That app is gone.".into()); } std::fs::remove_dir_all(format!("{}/{id}", made::dir())).map_err(|e| format!("The app could not be removed: {e}"))?; let _ = crate::client::desktop("apps", ""); ok() }
         "lesson" => { let d = crate::server::lesson::dir(); if q["drop"].on() { let _ = std::fs::remove_dir_all(&d); return ok(); } let mut j = J::parse(&std::fs::read_to_string(format!("{d}/lesson.json")).map_err(|_| "Nothing was recorded.")?)?; j.set("pics", std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".png")).count() as i64); Ok(j) }
         // the user has looked over what was recorded: hand it to an agent
         "learn" => {

@@ -1,4 +1,5 @@
 //! Agents: give AI models work, follow what they do, answer their questions, and decide which file changes to keep.
+mod apps;
 mod routines;
 use super::size;
 use crate::agent::{ask, Link};
@@ -21,7 +22,7 @@ const IDEAS: [(&str, &str); 3] = [("Tidy my Downloads folder", "Sort the files i
 struct St {
     tasks: Vec<J>, online: bool, loaded: bool, id: String, meta: J, items: Vec<J>, gone: bool, link: Option<std::os::unix::net::UnixStream>,
     changes: Option<Result<Vec<J>, String>>, diff: Option<(String, J)>, screen: Option<(Image, u64)>, watching: String, keys: Option<Vec<String>>, err: String, go: String, busy: bool,
-    routines: Option<Vec<J>>, lesson: Option<J>,
+    routines: Option<Vec<J>>, lesson: Option<J>, made: Option<Vec<J>>,
 }
 /// What the threads talking to the service share with the window; a byte in the pipe asks for a new frame.
 struct Shared { st: Mutex<St>, pipe: RawFd }
@@ -31,7 +32,7 @@ impl Shared {
 }
 enum Dlg { None, Delete, Discard, Rename(String), Folder(String, Scroll) }
 /// What is shown when no task is open.
-enum Page { New, Routines, Edit(routines::Edit), Lesson(String, bool) }
+enum Page { New, Routines, Edit(routines::Edit), Lesson(String, bool), Apps(String, String) }
 pub struct Agents {
     page: Page, sh: Arc<Shared>, fd: RawFd, sel: String, view: usize, drafts: HashMap<String, String>, files: String, folder: String, net: Option<bool>, mode: Option<usize>, side: Scroll, scroll: Scroll, stick: bool, docs: HashMap<(i64, u8), (u64, i32, Arc<Doc>)>, open: HashSet<i64>,
     pick: String, cs: Scroll, ds: Scroll, dlg: Dlg, start: Instant, reply: String, asked: i64, take: bool, ctx: i64, busy: bool, pics: HashMap<String, Option<Arc<crate::gfx::image::Image>>>,
@@ -57,7 +58,7 @@ impl Agents {
     /// `task ID` opens a task, `new TEXT` starts one, `about FILES` begins writing about some files.
     fn arg(&mut self, a: &str) {
         let (c, r) = a.split_once(' ').unwrap_or((a, ""));
-        match c { "routines" => self.show_routines(), "lesson" => self.load_lesson(), "task" => self.select(r), "new" if r.is_empty() => self.select(""), "new" => { let c = crate::config::Config::load(); self.begin(r, c.get("agent.files"), c.on("agent.net"), c.get("agent.mode")); } "about" => { self.select(""); self.drafts.insert(String::new(), format!("About {r}: ")); } _ => {} }
+        match c { "routines" => self.show_routines(), "lesson" => self.load_lesson(), "apps" => self.show_apps(), "task" => self.select(r), "new" if r.is_empty() => self.select(""), "new" => { let c = crate::config::Config::load(); self.begin(r, c.get("agent.files"), c.on("agent.net"), c.get("agent.mode")); } "about" => { self.select(""); self.drafts.insert(String::new(), format!("About {r}: ")); } _ => {} }
     }
     /// Ask the service in the background, so a slow answer never freezes the window.
     fn send(&self, q: J, f: impl FnOnce(&mut St, Result<J, String>) + Send + 'static) { let s = self.sh.clone(); std::thread::spawn(move || { let r = ask(q); { let mut g = s.get(); f(&mut g, r); } s.wake(); }); }
@@ -114,7 +115,7 @@ impl Agents {
     fn sidebar(&mut self, ui: &mut Ui, sw: f32) {
         let t = ui.t.clone(); ui.cv.fill(rect(0.0, 0.0, sw, ui.h), t.side); ui.cv.fill(rect(sw - 1.0, 0.0, 1.0, ui.h), t.line);
         if ui.nav(rect(8.0, 52.0, sw - 17.0, 34.0), "plus", "New Task", self.sel.is_empty() && matches!(self.page, Page::New)) { self.select(""); ui.focus_field("new", None); }
-        let tasks = self.sh.get().tasks.clone(); let live = tasks.iter().filter(|t| ["working", "asking"].contains(&t["status"].str())).count(); let foot = if live > 0 { 52.0 } else { 0.0 }; if ui.nav(rect(8.0, 88.0, sw - 17.0, 34.0), "restart", "Routines", self.sel.is_empty() && !matches!(self.page, Page::New)) { self.show_routines(); } let r = rect(0.0, 132.0, sw - 1.0, ui.h - 136.0 - foot); let mut s = self.side; let total = tasks.len() as f32 * 52.0 + 6.0; let (old, top) = ui.scroll(r, &mut s, total); let mut go = None;
+        let tasks = self.sh.get().tasks.clone(); let live = tasks.iter().filter(|t| ["working", "asking"].contains(&t["status"].str())).count(); let foot = if live > 0 { 52.0 } else { 0.0 }; if ui.nav(rect(8.0, 88.0, sw - 17.0, 34.0), "restart", "Routines", self.sel.is_empty() && !matches!(self.page, Page::New | Page::Apps(..))) { self.show_routines(); } if ui.nav(rect(8.0, 124.0, sw - 17.0, 34.0), "grid", "Apps", self.sel.is_empty() && matches!(self.page, Page::Apps(..))) { self.show_apps(); } let r = rect(0.0, 168.0, sw - 1.0, ui.h - 172.0 - foot); let mut s = self.side; let total = tasks.len() as f32 * 52.0 + 6.0; let (old, top) = ui.scroll(r, &mut s, total); let mut go = None;
         for (i, k) in tasks.iter().enumerate() {
             let q = rect(8.0, top + i as f32 * 52.0, sw - 17.0, 50.0); if q.bottom() < r.y || q.y > r.bottom() { continue; } let id = k["id"].str(); let on = id == self.sel; let h = ui.hit(hash(id), q, true); let act = on && ui.active; ui.cv.rrect(q, 9.0, if act { t.accent } else if on { t.press } else if h.hot { t.hover } else { 0 }); let (c, d) = if act { (t.on_accent, alpha(t.on_accent, 0.8)) } else { (t.text, t.dim) };
             let (st, ch) = (k["status"].str(), k["changes"].int()); let sub = match st { "working" => k["note"].str().to_string(), "asking" => "Waiting for your answer".into(), _ if ch > 0 => format!("{ch} change{} to review", if ch == 1 { "" } else { "s" }), "paused" => k["note"].str().to_string(), _ => format!("Done, {}", when(k["updated"].int())) };
@@ -122,7 +123,7 @@ impl Agents {
             let (cx, cy) = (q.x + 18.0, q.cy()); match st { "working" if !act => self.spin(ui, cx, cy, 6.0), "working" => icon(&mut ui.cv, "activity", cx, cy, 15.0, c), "asking" => { ui.cv.circle(cx, cy, 9.0, if act { c } else { t.accent }); ui.cv.text_in(rect(cx - 9.0, cy - 9.0, 18.0, 18.0), Align::Center, 13.0, Weight::Bold, if act { t.accent } else { t.on_accent }, "?"); } _ if ch > 0 => icon(&mut ui.cv, "edit", cx, cy, 15.0, if act { c } else { t.accent }), "paused" => icon(&mut ui.cv, "info", cx, cy, 15.0, d), _ => { icon(&mut ui.cv, "check", cx, cy, 14.0, d); if !k["seen"].on() && !on { ui.cv.circle(q.x + q.w - 12.0, q.y + 16.0, 3.5, t.accent); } } }
             if h.focused { ui.ring(q, 9.0); } if h.clicked { go = Some(id.to_string()); }
         }
-        ui.end_scroll(r, &s, total, old); self.side = s; if tasks.is_empty() { let g = self.sh.get().loaded; if g { ui.cv.text_in(rect(8.0, 140.0, sw - 17.0, 20.0), Align::Center, 13.0, Weight::Regular, t.faint, "No tasks yet"); } }
+        ui.end_scroll(r, &s, total, old); self.side = s; if tasks.is_empty() { let g = self.sh.get().loaded; if g { ui.cv.text_in(rect(8.0, 176.0, sw - 17.0, 20.0), Align::Center, 13.0, Weight::Regular, t.faint, "No tasks yet"); } }
         if live > 0 && ui.btn(rect(12.0, ui.h - 44.0, sw - 25.0, 32.0), if live == 1 { "Stop Agent" } else { "Stop All Agents" }, Kind::Plain) { self.tell(jo! {"op": "stop_all"}); }
         if let Some(i) = go { self.select(&i); ui.again = true; }
     }
@@ -133,7 +134,7 @@ impl Agents {
         if open { if !det.is_empty() { body = det.to_string(); } if !out.is_empty() { if !body.is_empty() { body += "\n\n"; } body += out; } } else if live { let v: Vec<&str> = out.trim_end().lines().rev().take(5).collect(); body = v.into_iter().rev().collect::<Vec<_>>().join("\n"); }
         let d = if body.is_empty() { None } else { let l: Vec<&str> = body.lines().collect(); let b = if l.len() > 400 { format!("{}\n…\n{}", l[..150].join("\n"), l[l.len() - 200..].join("\n")) } else { body }; let d = self.doc((i, 1), &b, w - 24.0, |t, w| rich::plain(t, w, 12.5, Weight::Mono)); h += d.h + 18.0; Some(d) }; if !draw { return h; }
         let r = rect(x, y, w, h); ui.cv.rrect(r, 10.0, t.card); let q = rect(x, y, w, 34.0); let more = !det.is_empty() || !out.is_empty(); let hit = ui.hit(900 + i as u64, q, more); ui.kind(if open { "step, open" } else { "step" }, ""); if hit.hot && more { ui.cv.rrect(q, 10.0, t.hover); } if hit.clicked && more { if open { self.open.remove(&i); } else { self.open.insert(i); } ui.again = true; } if hit.focused { ui.ring(q, 10.0); }
-        let ic = match it["tool"].str() { "run_command" => "terminal", "read_file" => "text", "write_file" | "edit_file" => "edit", "open_app" => "window", "see_screen" => "eye", "use_screen" => "desktop", "user_desktop" => "desktop", "fetch_page" => "network", "install_software" => "store", "ask_person" => "user", "remember" => "save", "save_routine" => "restart", _ => "grid" };
+        let ic = match it["tool"].str() { "run_command" => "terminal", "read_file" => "text", "write_file" | "edit_file" => "edit", "open_app" => "window", "see_screen" => "eye", "use_screen" => "desktop", "user_desktop" => "desktop", "fetch_page" => "network", "install_software" => "store", "ask_person" => "user", "remember" => "save", "save_routine" => "restart", "app_guide" => "book", "install_app" => "grid", _ => "grid" };
         icon(&mut ui.cv, ic, x + 19.0, q.cy(), 16.0, t.dim); let code = out.rsplit_once("[ended with error code ").map_or(String::new(), |c| format!("Code {}", c.1.trim_end().trim_end_matches(']'))); let word = match st { "failed" => "Did not work", "denied" => "Not allowed", "stopped" => "Stopped", _ => &code }; let ww = if word.is_empty() { 30.0 } else { font::width(word, 12.5, Weight::Medium) + 20.0 };
         ui.cv.text_in(rect(x + 36.0, q.y, w - 44.0 - ww, q.h), Align::Left, 13.5, Weight::Regular, t.text, it["title"].str());
         match st { "running" => self.spin(ui, r.right() - 18.0, q.cy(), 6.0), "done" if word.is_empty() => icon(&mut ui.cv, "check", r.right() - 18.0, q.cy(), 14.0, t.good), _ => ui.cv.text_in(rect(x, q.y, w - 12.0, q.h), Align::Right, 12.5, Weight::Medium, if st == "failed" { t.danger } else { t.dim }, word) }
@@ -249,20 +250,20 @@ impl Agents {
 }
 impl App for Agents {
     fn title(&self) -> String { if self.sel.is_empty() { "Agents".into() } else { let g = self.sh.get(); let t = g.meta["title"].str(); if t.is_empty() { "Agents".into() } else { t.into() } } }
-    fn menus(&self) -> String { let on = !self.sel.is_empty(); let id = |s: &str| if on { s.to_string() } else { String::new() }; let t = |i| if on && self.view == i { "✓" } else { "" }; format!("Task\n\tNew Task|ctrl+n|new\n\tRoutines|ctrl+r|routines\n\tTeach by Showing||teach\n\t-\n\tStop|ctrl+.|{}\n\tStop All Agents||stopall\n\t-\n\tRename…||{}\n\tDelete…||{}\nView\n\t{}Conversation|ctrl+1|{}\n\t{}File Changes|ctrl+2|{}\n\t{}Agent's Screen|ctrl+3|{}\n\t-\n\tAgent Settings…||settings\n", id("stop"), id("rename"), id("delete"), t(0), id("v0"), t(1), id("v1"), t(2), id("v2")) }
+    fn menus(&self) -> String { let on = !self.sel.is_empty(); let id = |s: &str| if on { s.to_string() } else { String::new() }; let t = |i| if on && self.view == i { "✓" } else { "" }; format!("Task\n\tNew Task|ctrl+n|new\n\tRoutines|ctrl+r|routines\n\tTeach by Showing||teach\n\tApps||apps\n\t-\n\tStop|ctrl+.|{}\n\tStop All Agents||stopall\n\t-\n\tRename…||{}\n\tDelete…||{}\nView\n\t{}Conversation|ctrl+1|{}\n\t{}File Changes|ctrl+2|{}\n\t{}Agent's Screen|ctrl+3|{}\n\t-\n\tAgent Settings…||settings\n", id("stop"), id("rename"), id("delete"), t(0), id("v0"), t(1), id("v1"), t(2), id("v2")) }
     fn menu(&mut self, id: &str, ui: &mut Ui) {
         if self.take && self.view == 2 && id == "stop" { return; }
-        match id { "routines" => self.show_routines(), "teach" => ui.command("teach start"), "new" => { self.select(""); ui.focus_field("new", None); } "stop" => self.tell(jo! {"op": "stop", "id": &self.sel}), "stopall" => self.tell(jo! {"op": "stop_all"}), "delete" => self.dlg = Dlg::Delete, "rename" => { let v = self.sh.get().meta["title"].str().to_string(); self.dlg = Dlg::Rename(v); ui.focus_field("tname", Some(999)); } "v0" | "v1" | "v2" => { self.view = id[1..].parse().unwrap(); self.stick = true; } "settings" => ui.command("launch settings agents"), _ => if let Some(a) = id.strip_prefix("arg ") { self.arg(a); if self.sel.is_empty() { ui.focus_field("new", None); } } }
+        match id { "routines" => self.show_routines(), "teach" => ui.command("teach start"), "apps" => self.show_apps(), "new" => { self.select(""); ui.focus_field("new", None); } "stop" => self.tell(jo! {"op": "stop", "id": &self.sel}), "stopall" => self.tell(jo! {"op": "stop_all"}), "delete" => self.dlg = Dlg::Delete, "rename" => { let v = self.sh.get().meta["title"].str().to_string(); self.dlg = Dlg::Rename(v); ui.focus_field("tname", Some(999)); } "v0" | "v1" | "v2" => { self.view = id[1..].parse().unwrap(); self.stick = true; } "settings" => ui.command("launch settings agents"), _ => if let Some(a) = id.strip_prefix("arg ") { self.arg(a); if self.sel.is_empty() { ui.focus_field("new", None); } } }
     }
     fn fd(&self) -> Option<RawFd> { Some(self.fd) }
     fn readable(&mut self) { let mut b = [0u8; 256]; while unsafe { libc::read(self.fd, b.as_mut_ptr() as _, 256) } > 0 {} }
     fn frame(&mut self, ui: &mut Ui) {
-        let go = std::mem::take(&mut self.sh.get().go); if go == "\0\0routines" { self.files.clear(); self.net = None; self.mode = None; self.show_routines(); } else if let Some(t) = go.strip_prefix('\0') { self.drafts.insert(self.sel.clone(), t.into()); } else if !go.is_empty() { self.drafts.remove(""); self.select(&go); ui.focus_field("msg", None); }
+        let go = std::mem::take(&mut self.sh.get().go); if go == "\0\0apps" { self.load_made(); } else if go == "\0\0routines" { self.files.clear(); self.net = None; self.mode = None; self.show_routines(); } else if let Some(t) = go.strip_prefix('\0') { self.drafts.insert(self.sel.clone(), t.into()); } else if !go.is_empty() { self.drafts.remove(""); self.select(&go); ui.focus_field("msg", None); }
         if ui.focus.is_none() && self.sel.is_empty() && matches!(self.page, Page::New) && matches!(self.dlg, Dlg::None) && !ui.down { ui.focus_field("new", None); ui.again = false; }
         let (meta, gone, err) = { let g = self.sh.get(); (g.meta.clone(), g.gone, g.err.clone()) }; if gone { self.select(""); } if self.view != 2 || self.sel.is_empty() { self.sh.get().watching.clear(); self.take = false; }
         let t = ui.t.clone(); let (l, r) = ui.insets(); let sw = (ui.w * 0.27).clamp(200.0f32.max(l + 60.0), 270.0); let modal = !matches!(self.dlg, Dlg::None); ui.block(modal); let taken = if self.take { std::mem::take(&mut ui.keys) } else { vec![] }; self.sidebar(ui, sw); ui.keys.extend(taken);
         let b = rect(sw, HEADER, ui.w - sw, ui.h - HEADER);
-        if self.sel.is_empty() { match std::mem::replace(&mut self.page, Page::New) { Page::New => self.welcome(ui, b), Page::Routines => { self.page = Page::Routines; self.routines(ui, b); } Page::Edit(e) => self.edit(ui, b, e), Page::Lesson(n, p) => self.lesson(ui, b, n, p) } } else {
+        if self.sel.is_empty() { match std::mem::replace(&mut self.page, Page::New) { Page::New => self.welcome(ui, b), Page::Routines => { self.page = Page::Routines; self.routines(ui, b); } Page::Edit(e) => self.edit(ui, b, e), Page::Lesson(n, p) => self.lesson(ui, b, n, p), Page::Apps(d, s) => self.apps(ui, b, d, s) } } else {
             let n = meta["changes"].int(); let labels = ["Conversation".to_string(), if n > 0 { format!("Changes ({n})") } else { "Changes".into() }, "Screen".into()]; let vw = 300.0f32.min(ui.w - sw - r - 60.0); let vr = rect(ui.w - r - 14.0 - 34.0 - vw, 7.0, vw, 30.0); let mut v = self.view; let ls: Vec<&str> = labels.iter().map(|s| s.as_str()).collect(); if ui.segments(vr, &ls, &mut v) { self.view = v; self.stick = true; if v == 1 { self.sh.get().changes = None; } }
             ui.cv.text_in(rect(sw + 22.0, 0.0, (vr.x - sw - 34.0).max(0.0), HEADER), Align::Left, 15.0, Weight::Bold, t.text, meta["title"].str()); let m = rect(ui.w - r - 42.0, 7.0, 30.0, 30.0); let mid = hash("more"); if ui.icon_btn(m, "list", false, true) { ui.menu(mid, vec!["Rename…".into(), "Copy Conversation".into(), "-".into(), "Delete…".into()], m.x - 110.0, m.bottom() + 4.0, 0.0, None); }
             match ui.pick(mid) { Some(0) => { self.dlg = Dlg::Rename(meta["title"].str().into()); ui.focus_field("tname", Some(999)); } Some(1) => { let s: String = self.sh.get().items.iter().filter_map(|i| match i["k"].str() { "user" => Some(format!("You: {}\n\n", i["text"].str())), "say" => Some(format!("{}\n\n", i["text"].str())), "act" => Some(format!("[{}]\n\n", i["title"].str())), _ => None }).collect(); ui.copy(&s); } Some(3) => self.dlg = Dlg::Delete, _ => {} }

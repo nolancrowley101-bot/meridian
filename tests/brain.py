@@ -9,6 +9,21 @@ def t(tool, **i): return {'type': 'tool_use', 'name': tool, 'input': i}
 def last(res): return res[-1] if res else ''
 PNG = 'iVBORw0KGgo'
 # each script is a list of replies; a reply is a list of blocks or a function of the tool results so far
+APP = """import meridian as ui
+s = ui.store({"items": []})
+def view():
+    with ui.row():
+        new = ui.field("Add an item")
+        if (ui.button("Add", primary=True) or ui.entered("Add an item")) and new.strip(): s["items"].append([new, False]); ui.put("Add an item", "")
+    for i, it in enumerate(s["items"]): it[1] = ui.check(it[0], it[1], key=f"i{i}")
+    if ui.button("Look around"):
+        import os, socket
+        try: socket.create_connection(("1.1.1.1", 80), 2); net = "online"
+        except OSError: net = "offline"
+        s["seen"] = f"{sorted(os.listdir('/home/user'))} {os.path.exists('/home/user/Documents')} {net} {os.access('/run/user/app/main.py', os.W_OK)}"
+    ui.text(s.get("seen", "-"))
+ui.run(view)
+"""
 S = {
     'hello': [['Hello! I am ready.']],
     'files': [['I will look first.', t('read_file', path='Documents')], [t('read_file', path='Documents/notes.md')], [t('edit_file', path='Documents/notes.md', old_text='milk', new_text='oat milk'), t('write_file', path='Documents/plan.md', content='# Plan\n- one\n- two\n'), t('run_command', command='rm Documents/old.txt && ls Documents')], lambda r: ['Done. ' + ('The list has oat milk.' if 'plan.md' in last(r) and 'old.txt' not in last(r) else 'BROKEN ' + last(r))]],
@@ -28,6 +43,10 @@ S = {
     'inside': [[t('fetch_page', url='http://127.0.0.1:22/')], [t('fetch_page', url='http://169.254.169.254/latest')], [t('fetch_page', url='file:///etc/passwd')], lambda r: ['|'.join(r)]],
     'install': [[t('install_software', packages=['tree'], reason='To show folders')], lambda r: [last(r)]],
     'question': [[t('ask_person', question='Which color?', options=['Red', 'Blue'])], lambda r: ['You said: ' + last(r)]],
+    'app': [[t('app_guide'), t('write_file', path='/tmp/shop/main.py', content=APP)], [t('open_app', app='made', argument='/tmp/shop')], [t('use_screen', actions=[{'do': 'click', 'x': 581, 'y': 117}, {'do': 'type', 'text': 'Oat milk'}, {'do': 'key', 'keys': 'enter'}], picture=False)],
+            lambda r: [t('install_app', folder='/tmp/shop', name='Shopping', description='A list of what to buy.', icon='cart', color='#2f8f6b')] if 'checkbox, off "Oat milk"' in str(last(r)) else [f'It does not work: {last(r)}'], lambda r: [last(r)]],
+    'seeapps': [[t('run_command', command='id; ls -la /run /run/apps; cat /run/apps/my-old/main.py; ls -a /run/apps/my-old /home/user/.local/share/meridian/apps 2>&1; echo x > /run/apps/my-old/main.py')], lambda r: [last(r)]],
+    'badapp': [[t('write_file', path='/tmp/x/main.py', content='def (:'), t('write_file', path='/tmp/y/main.py', content='import meridian')], [t('install_app', folder='/tmp/x', name='Bad', description='x', icon='cart', color='#2f8f6b')], [t('install_app', folder='/tmp/y', name='Bad', description='x', icon='M99 0 L999 9', color='#2f8f6b')], [t('install_app', folder='/home/user', name='Bad', description='x', icon='star', color='#2f8f6b')], lambda r: [' / '.join(r)]],
     'learn': [[t('save_routine', name='Morning list', instructions='Add oat milk to the shopping list. In short: do files', every='weekdays', at='07:30')], lambda r: [last(r)]],
     'remember': [[t('remember', note='The user likes tea.')], lambda r: [last(r)]],
     'pref': [[t('user_desktop', action='set_preference', target='bind.run.x', value='rm -rf ~')], [t('user_desktop', action='set_preference', target='accent', value='#35b26f')], lambda r: ['|'.join(r)]],

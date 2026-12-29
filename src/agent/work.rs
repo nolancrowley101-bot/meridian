@@ -28,10 +28,18 @@ fn act(q: &J, cwd: &str) -> Result<J, String> {
         "write" => { if let Some(d) = std::path::Path::new(&p()).parent() { std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?; } std::fs::write(p(), s("content")).map_err(|e| format!("{}: {e}", p()))?; Ok(jo! {"text": format!("Wrote {} bytes to {}.", s("content").len(), p())}) }
         "edit" => { let t = std::fs::read_to_string(p()).map_err(|e| format!("{}: {e}", p()))?; let (t, n) = edit(&t, s("old_text"), s("new_text"), q["all"].on())?; std::fs::write(p(), t).map_err(|e| format!("{}: {e}", p()))?; Ok(jo! {"text": format!("Changed {n} place{} in {}.", if n == 1 { "" } else { "s" }, p())}) }
         "open" => desk(|d| d.open(s("app"), s("argument"))), "look" => desk(|d| d.look(q["picture"].on())), "act" => desk(|d| { for a in q["actions"].arr() { d.act(a)?; } d.settle(1500)?; d.look(q["picture"].on()) }),
+        "bundle" => bundle(&p()),
         // for the person watching: a picture, without starting a desktop that the agent never used
         "watch" => match DESK.get() { Some(d) => { let mut d = d.lock().unwrap(); match d.as_mut() { Some(d) => Ok(jo! {"image": d.shot()?}), None => Ok(jo! {}) } } None => Ok(jo! {}) },
         o => Err(format!("unknown action {o}")),
     }
+}
+/// All files of a small folder, for making an app of them. Python looks over the code first, if it is there.
+fn bundle(d: &str) -> Result<J, String> {
+    fn walk(d: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>, sum: &mut u64, deep: u32) -> Result<(), String> { for e in std::fs::read_dir(d).map_err(|e| format!("{}: {e}", d.display()))?.flatten() { let n = e.file_name().to_string_lossy().into_owned(); let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue }; if n.starts_with('.') || n == "__pycache__" { continue; } if m.is_dir() { if deep < 4 { walk(&e.path(), base, out, sum, deep + 1)?; } } else if m.is_file() { *sum += m.len(); if *sum > 6 << 20 || out.len() >= 200 { return Err("The app is too large: at most 200 files and 6 MB. Leave out what it does not need.".into()); } out.push((e.path().strip_prefix(base).unwrap().to_string_lossy().into_owned(), std::fs::read(e.path()).map_err(|x| format!("{n}: {x}"))?)); } } Ok(()) }
+    let d = std::path::Path::new(d); if !d.is_dir() { return Err(format!("There is no folder {}.", d.display())); } let mut v = vec![]; walk(d, d, &mut v, &mut 0, 0)?; if !v.iter().any(|f| f.0 == "main.py") { return Err(format!("There is no main.py in {}.", d.display())); }
+    let py: Vec<String> = v.iter().filter(|f| f.0.ends_with(".py")).map(|f| d.join(&f.0).to_string_lossy().into_owned()).collect(); if let Ok(o) = std::process::Command::new("python3").args(["-I", "-c", "import ast, sys\nfor f in sys.argv[1:]: ast.parse(open(f, encoding='utf-8').read(), f)"]).args(&py).output() { let e = String::from_utf8_lossy(&o.stderr); if !o.status.success() && e.contains("Error") { return Err(format!("Python cannot read the code:\n{}", e.trim())); } }
+    v.sort(); Ok(jo! {"text": "", "files": v.into_iter().map(|(n, b)| jo! {"name": n, "b": crate::json::base64(&b)}).collect::<Vec<J>>()})
 }
 fn full(p: &str, cwd: &str) -> String { let p = p.trim(); if let Some(r) = p.strip_prefix('~') { format!("{HOME}{r}") } else if p.starts_with('/') { p.into() } else if p.is_empty() { cwd.into() } else { format!("{cwd}/{p}") } }
 

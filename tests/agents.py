@@ -301,7 +301,17 @@ def routines():
         if names()['Due'].get('last'): break
         time.sleep(0.1)
     n = names(); m, it, _ = b.follow(n['Due']['last']['task']) if n['Due'].get('last') else ({}, [], 0); ok('starts by itself when it is due', m.get('title') == 'Due' and m['status'] == 'done' and 'last' not in n['Off'], n); time.sleep(16); ok('and only once', names()['Due']['last'] == n['Due']['last']); b.ask(op='routine_delete', id='due1'); b.d.kill(); b.d.wait(); os.remove(f'{b.t}/run/agents.sock'); b.start(); ok('what is deleted stays deleted', 'Due' not in names() and 'Off' in names(), names()); b.close()
-G = [routines, phone, remote, work, trouble, key, subscription, chatgpt, limits, alone, permission, control, attack, screen, others, outside, auto, command]
+def apps():
+    b = Box(more={'home/.local/share/meridian/apps/my-old/app.json': json.dumps({'name': 'Old', 'about': 'x', 'net': True}), 'home/.local/share/meridian/apps/my-old/code/main.py': 'secret = 1', 'home/.local/share/meridian/apps/my-old/data/home/state.json': '{"private": 1}'}, desk=True); names = lambda: {a['name']: a for a in b.ask(op='apps')['apps']}; at = f'{b.h}/.local/share/meridian/apps'
+    m, it, asks, say = b.do('do app', ['no'], mode='free'); ok('always asks before it installs', len(asks) == 1 and 'cannot see your files' in asks[0]['detail'] and not asks[0].get('covers') and 'Shopping' not in names(), (asks, say, names()))
+    m, it, asks, say = b.do('do app', ['once']); a = names().get('Shopping', {}); ok('an app that was tried is installed', a.get('id') == 'my-shopping' and a['net'] is False and a['icon'] == 'cart' and 'ui.run' in open(f'{at}/my-shopping/code/main.py').read(), (st(it), say, a))
+    os.makedirs(f'{at}/my-shopping/data/home', exist_ok=True); open(f'{at}/my-shopping/data/home/state.json', 'w').write('kept'); subprocess.run(['chown', '-R', '1000:1000', f'{at}/my-shopping']) if U else 0
+    m, it, asks, say = b.do('do app', ['once']); ok('a new version keeps what is saved', 'Replace' in asks[0]['what'] and open(f'{at}/my-shopping/data/home/state.json').read() == 'kept' and os.path.exists(f'{at}/my-shopping/code.old/main.py'), asks)
+    m, it, asks, say = b.do('do badapp', ['once'] * 5); ok('refuses what cannot work, without asking', not asks and 'cannot read' in str(say) and 'icon does not exist' in str(say) and 'no main.py' in str(say) and 'Bad' not in names(), (asks, say))
+    m, it, asks, say = b.do('do seeapps', ['once'] * 5); ok('agents see the code of apps, not what is saved', 'secret = 1' in say and 'private' not in say and 'read-only' in say.lower(), say)
+    bad = [b.ask(op='app_change', id=i, text='x') for i in ('my-none', '../x', '')] + [b.ask(op='app_new', text=' '), b.ask(op='app_remove', id='my-../..'), b.ask(op='app_set', id='my-../my-old', net=True)]; ok('rejects apps that do not exist', all('error' in x for x in bad), bad)
+    b.ask(op='app_set', id='my-old', net=False); r = b.ask(op='app_change', id='my-old', text='do hello'); m, _, _ = b.follow(r['id']); ok('changes one in a task of its own', m['title'].startswith('Change my app “Old”') and m['files'] == 'none' and names()['Old']['net'] is False, (r, m)); b.ask(op='app_remove', id='my-shopping'); ok('removes it with everything', not os.path.exists(f'{at}/my-shopping') and set(names()) == {'Old'}, names()); b.close()
+G = [apps, routines, phone, remote, work, trouble, key, subscription, chatgpt, limits, alone, permission, control, attack, screen, others, outside, auto, command]
 def go(f):
     R.out = []; t = time.time()
     try: f()

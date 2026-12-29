@@ -19,10 +19,12 @@ use std::sync::{Arc, Mutex};
 pub const HOME: &str = "/home/user";
 /// `files`: "home", "none", "private" (a folder of its own that persists), or the path of one folder. `store` holds changes.
 #[derive(Clone, Default, Debug)]
-pub struct Conf { pub files: String, pub store: String, pub net: bool, pub exec: String, pub theme: String }
+pub struct Conf { pub files: String, pub store: String, pub net: bool, pub exec: String, pub theme: String,
+    /// For an app that was made for the user: the folder with its code.
+    pub app: String }
 impl Conf {
-    fn json(&self) -> J { jo! {"files": &self.files, "store": &self.store, "net": self.net, "exec": &self.exec, "theme": &self.theme} }
-    fn from(j: &J) -> Conf { let s = |k: &str| j[k].str().to_string(); Conf { files: s("files"), store: s("store"), net: j["net"].on(), exec: s("exec"), theme: s("theme") } }
+    fn json(&self) -> J { jo! {"files": &self.files, "store": &self.store, "net": self.net, "exec": &self.exec, "theme": &self.theme, "app": &self.app} }
+    fn from(j: &J) -> Conf { let s = |k: &str| j[k].str().to_string(); Conf { files: s("files"), store: s("store"), net: j["net"].on(), exec: s("exec"), theme: s("theme"), app: s("app") } }
     /// The real folder that the agent sees through the overlay.
     pub fn base(&self) -> Option<String> { match self.files.as_str() { "home" => Some(home()), "none" | "private" | "" => None, f => Some(f.into()) } }
 }
@@ -146,7 +148,10 @@ fn build(k: &Conf) -> Result<(), String> {
     let r = "/tmp"; let at = |p: &str| format!("{r}{p}");
     // reach the real folders before the new tree covers /tmp
     let base = k.base(); if let Some(b) = &base { if !Path::new(b).is_dir() { return Err(format!("The folder {b} does not exist.")); } }
-    let hold = "/dev/shm"; mount("tmpfs", hold, "tmpfs", SAFE, "mode=700,size=1m")?; for d in ["low", "store"] { dir(&format!("{hold}/{d}"))?; }
+    let hold = "/dev/shm"; mount("tmpfs", hold, "tmpfs", SAFE, "mode=700,size=1m")?; for d in ["low", "store", "app"] { dir(&format!("{hold}/{d}"))?; }
+    // the code of the user's own apps, to learn from or to change a copy of. What they have saved is not shown
+    let mut made = vec![]; if k.exec.is_empty() { for e in std::fs::read_dir(crate::apps::made::dir()).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); let c = e.path().join("code"); if n.starts_with("my-") && c.is_dir() { let d = format!("{hold}/{n}"); dir(&d)?; bind(&c.to_string_lossy(), &d, true)?; made.push(n); } } }
+    if !k.app.is_empty() { bind(&k.app, &format!("{hold}/app"), true)?; }
     if let Some(b) = &base { bind(b, &format!("{hold}/low"), false)?; } if !k.store.is_empty() { bind(&k.store, &format!("{hold}/store"), false)?; }
     mount("tmpfs", r, "tmpfs", SAFE, "mode=755,size=16m")?;
     for d in ["/proc", "/sys", "/dev", "/run", "/tmp", "/etc", "/home/user", "/linux"] { dir(&at(d))?; }
@@ -155,6 +160,8 @@ fn build(k: &Conf) -> Result<(), String> {
     }
     if Path::new("/etc/meridian").is_dir() { mount("tmpfs", &at("/etc/meridian"), "tmpfs", SAFE | libc::MS_RDONLY, "mode=555,size=4k")?; }
     basics(r)?;
+    for n in made { let d = at(&format!("/run/apps/{n}")); dir(&d)?; bind(&format!("{hold}/{n}"), &d, true)?; }
+    if !k.app.is_empty() { dir(&at("/run/user/app"))?; bind(&format!("{hold}/app"), &at("/run/user/app"), true)?; dir(&at("/run/user/kit"))?; std::fs::write(at("/run/user/kit/meridian.py"), crate::apps::made::KIT).map_err(|e| e.to_string())?; }
     dir(&at("/run/user"))?; let _ = std::fs::set_permissions(at("/run/user"), PermissionsExt::from_mode(0o700));
     if k.files == "private" { bind(&format!("{hold}/store/home"), &at(HOME), false)?; }
     else if k.files == "none" || base.is_none() { mount("tmpfs", &at(HOME), "tmpfs", SAFE, "mode=755,size=25%")?; }

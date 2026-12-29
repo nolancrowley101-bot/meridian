@@ -35,7 +35,7 @@ impl Server {
             let url = Url::parse(line)?; if !url.tls && url.host != "localhost" && url.host != "127.0.0.1" { return Err("Use an https:// address.".into()); } Way::Web { url, session: Mutex::default() }
         } else {
             let (net, cmd) = match line.strip_prefix("net ") { Some(c) => (true, c), None => (false, line) }; let store = format!("{}/mcp-{name}", std::env::var("MERIDIAN_AGENTS").unwrap_or("/data/agents".into()));
-            let mut c = room::start(&Conf { files: "private".into(), store, net, exec: format!("exec {cmd}"), theme: String::new() })?; let wait: Waiting = Arc::default(); let w = wait.clone(); let out = BufReader::new(c.stdout.take().unwrap()); let mut err = c.stderr.take().unwrap();
+            let mut c = room::start(&Conf { files: "private".into(), store, net, exec: format!("exec {cmd}"), theme: String::new(), app: String::new() })?; let wait: Waiting = Arc::default(); let w = wait.clone(); let out = BufReader::new(c.stdout.take().unwrap()); let mut err = c.stderr.take().unwrap();
             let input = c.stdin.take().unwrap(); let me = name.to_string(); std::thread::spawn(move || { let mut b = [0; 4096]; while let Ok(n) = err.read(&mut b) { if n == 0 { break; } eprint!("[{me}] {}", String::from_utf8_lossy(&b[..n])); } });
             std::thread::spawn(move || { for l in out.lines() { let Ok(l) = l else { break }; let Ok(j) = J::parse(&l) else { continue }; if j["method"].is_null() { if let Some(t) = w.lock().unwrap().remove(&(j["id"].int() as u64)) { let _ = t.send(j); } } } w.lock().unwrap().clear(); });
             Way::Program { child: Mutex::new(c), input: Mutex::new(input), wait }

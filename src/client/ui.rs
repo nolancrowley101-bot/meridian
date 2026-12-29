@@ -70,6 +70,7 @@ impl Ui {
     pub fn over(&self, r: Rect) -> bool { let (x, y) = self.mouse; self.blocked == 0 && r.contains(x, y) && { let s = self.cv.scale; let c = self.cv.clip; x * s >= c.x0 as f32 && y * s >= c.y0 as f32 && x * s < c.x1 as f32 && y * s < c.y1 as f32 } }
     pub fn live(&self) -> bool { self.blocked == 0 }
     pub fn command(&mut self, s: &str) { self.acts.push(Act::Command(s.into())) }
+    pub fn notify(&mut self, t: &str, b: &str) { self.acts.push(Act::Notify(t.into(), b.into())) }
     pub fn copy(&mut self, s: &str) { self.acts.push(Act::Copy(s.into())) }
 
     pub fn hit(&mut self, id: u64, r: Rect, tab: bool) -> Hit {

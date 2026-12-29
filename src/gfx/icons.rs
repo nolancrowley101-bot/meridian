@@ -33,7 +33,7 @@ pub fn data(name: &str) -> &'static str {
         "mute" => "M4 9.5H7.5L12 5.5V18.5L7.5 14.5H4ZM15.5 9.5L20.5 14.5M20.5 9.5L15.5 14.5",
         "mic" => "R9 3 6 11 3M6 11C6 14.5 8.6 17 12 17C15.4 17 18 14.5 18 11M12 17V21M9 21H15",
         "clock" => "O12 12 9M12 7V12L15.5 14",
-        "network" => "O12 12 9M3 12H21M12 3C9 6 8 9 8 12C8 15 9 18 12 21C15 18 16 15 16 12C16 9 15 6 12 3",
+        "network" | "globe" => "O12 12 9M3 12H21M12 3C9 6 8 9 8 12C8 15 9 18 12 21C15 18 16 15 16 12C16 9 15 6 12 3",
         "offline" => "O12 12 9M5.6 5.6L18.4 18.4",
         "battery" => "R2 8 17 9 2.5M22 11V14",
         "grid" => "R4 4 6.5 6.5 1.5R13.5 4 6.5 6.5 1.5R4 13.5 6.5 6.5 1.5R13.5 13.5 6.5 6.5 1.5",
@@ -72,6 +72,17 @@ pub fn data(name: &str) -> &'static str {
         "phone" => "R7 2.5 10 19 2.8M10.8 18.6H13.2",
         "agent" => "R4.5 8 15 11.5 4M12 8V4.5M12 4.5V4.4M9.3 12.6V14.4M14.7 12.6V14.4M2.2 12.5V15M21.8 12.5V15",
         "meridian" => "O12 12 9M12 3C7.5 7 7.5 17 12 21M12 3C16.5 7 16.5 17 12 21",
+        "external" => "M13 4H20V11M20 4L11 13M9 6H6Q4 6 4 8V18Q4 20 6 20H16Q18 20 18 18V15",
+        "heart" => "M12 20C5 15.5 3.5 12 3.5 9C3.5 6.3 5.5 4.5 7.8 4.5C9.6 4.5 11.2 5.5 12 7C12.8 5.5 14.4 4.5 16.2 4.5C18.5 4.5 20.5 6.3 20.5 9C20.5 12 19 15.5 12 20Z",
+        "star" => "M12 3.5L14.6 9L20.5 9.7L16.1 13.8L17.3 19.7L12 16.7L6.7 19.7L7.9 13.8L3.5 9.7L9.4 9Z",
+        "music" => "M9 17.5V5L19 3V15.5O6.5 17.5 2.5O16.5 15.5 2.5",
+        "book" => "M12 6C10 4.5 7 4 3.5 4V18.5C7 18.5 10 19 12 20.5C14 19 17 18.5 20.5 18.5V4C17 4 14 4.5 12 6ZM12 6V20.5",
+        "cart" => "M3 4H5.5L8 15.5H18L20.5 7.5H6.3O9.5 19.5 1.4O16.5 19.5 1.4",
+        "chart" => "M4 4V20H20M8 16V12M12.5 16V7M17 16V10",
+        "game" => "R2.5 7 19 10.5 5M7.5 10V14.5M5.2 12.2H9.8O15.3 13.6 0.7O17.8 11 0.7",
+        "coin" => "O12 12 8.5M14.8 9.2C14 8 13 7.8 12 7.8C10.3 7.8 9 8.6 9 9.9C9 13 15 11.2 15 14.2C15 15.5 13.6 16.3 12 16.3C10.8 16.3 9.8 15.9 9 14.9M12 6V7.8M12 16.3V18",
+        "leaf" => "M5 19C4 10 9 4.5 20 4.5C20 15 15 20 7 17.5M5 20C7 15 10 11.5 14.5 9.5",
+        n if n.starts_with('M') && n.contains(' ') => return own_shape(n),
         _ => "R4 4 16 16 3",
     }
 }
@@ -107,7 +118,20 @@ fn pixels(c: &mut Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color)
 }
 
 /// (top color, bottom color, symbol) for each built-in app.
+/// How the apps that agents have made look: their two colors and their symbol. It is read again when an app changes.
+static MADE: std::sync::Mutex<Option<std::collections::HashMap<String, (Color, Color, &'static str)>>> = std::sync::Mutex::new(None);
+pub fn forget_made() { *MADE.lock().unwrap() = None; }
+fn made(id: &str) -> (Color, Color, &'static str) {
+    let mut g = MADE.lock().unwrap(); *g.get_or_insert_with(Default::default).entry(id.into()).or_insert_with(|| { let j = crate::apps::made::info(id); let c = u32::from_str_radix(j["color"].str().trim_start_matches('#'), 16).map_or(rgb(0x6f7cf5), rgb); (mix(c, rgb(0xffffff), 0.22), mix(c, rgb(0x000000), 0.18), symbol(j["icon"].str()).unwrap_or("window")) })
+}
+/// A symbol by its name, or one that somebody has drawn: a path on a field of 24 by 24. None if it is neither.
+pub fn symbol(s: &str) -> Option<&'static str> {
+    if s.len() > 600 { return None; } let path = s.starts_with('M') && s.contains(' '); if path { let p = Path::parse(s); if p.subs.is_empty() || p.subs.iter().flat_map(|q| &q.0).any(|(x, y)| !(-1.0..=25.0).contains(x) || !(-1.0..=25.0).contains(y)) { return None; } } else if s.is_empty() || data(s) == data("?") { return None; } Some(own_shape(s))
+}
+/// Keep a text for as long as the program runs, once.
+fn own_shape(s: &str) -> &'static str { static ALL: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new()); let mut g = ALL.lock().unwrap(); if let Some(o) = g.iter().find(|o| **o == s) { return o; } let o: &'static str = Box::leak(s.to_string().into_boxed_str()); g.push(o); o }
 pub fn app_style(id: &str) -> (Color, Color, &'static str) {
+    if id.starts_with("my-") { return made(id); }
     match id {
         "agents" => (rgb(0xb9e35f), rgb(0x4f9a21), "agent"),
         "files" => (rgb(0x5ab4ff), rgb(0x1f6fe5), "folder"),
@@ -136,6 +160,7 @@ pub fn app_icon_in(c: &mut Canvas, set: usize, id: &str, r: Rect) {
     match set {
         1 => {
             let bg = if id == "terminal" { rgb(0x3c4659) } else { mix(a, b, 0.55) }; c.circle(cx, cy, rad, bg); let s = r.w * 0.6; let k = s / 24.0;
+            if id.starts_with("my-") { icon_w(c, sym, cx, cy, s, 2.5, ink); return; }
             for (how, d) in solid(sym) { let p = Path::parse(d).transform(k, cx - s / 2.0, cy - s / 2.0); match how { 'f' => c.fill_path(&p, ink), 'h' => c.fill_path(&p, bg), 's' => c.stroke(&p, 2.4 * k, ink), _ => c.stroke(&p, 1.7 * k, bg) } }
         }
         2 => { let col = match id { "terminal" | "codex" => rgb(0x8f9cb3), "launcher" | "settings" | "trash" => rgb(0xa3adbd), _ => mix(a, b, 0.4) }; let col = if LIGHT.load(Relaxed) { mix(col, rgb(0x10141c), 0.38) } else { col }; icon_w(c, sym, cx, cy, r.w * 0.86, 1.45, col); }
@@ -143,6 +168,7 @@ pub fn app_icon_in(c: &mut Canvas, set: usize, id: &str, r: Rect) {
             let q = r.inset(r.w * 0.05); let z = r.w * 0.25; let (u, v) = if LIGHT.load(Relaxed) { (0.86, 0.9) } else { (0.62, 0.42) }; c.rrect_grad(q, z, alpha(a, u), alpha(b, v)); let old = c.push_clip(rect(q.x, q.y, q.w, q.h * 0.5)); c.rrect_grad(q, z, alpha(white, 0.34), alpha(white, 0.04)); c.clip = old;
             c.stroke_rrect(q, z, (r.w / 44.0).max(1.0), alpha(white, 0.42)); icon_w(c, sym, cx, cy + r.w * 0.025, r.w * 0.52, 2.1, 0x38000000); icon_w(c, sym, cx, cy, r.w * 0.52, 2.1, white);
         }
+        4 if id.starts_with("my-") => { let d = (r.w * 0.96 * c.scale / 16.0).round().max(1.0) / c.scale; let (x0, y0) = (cx - 8.0 * d, cy - 8.0 * d); for (x, y, w, h) in [(2.0, 0.0, 12.0, 16.0), (1.0, 1.0, 14.0, 14.0), (0.0, 2.0, 16.0, 12.0)] { c.fill(rect(x0 + x * d, y0 + y * d, w * d, h * d), mix(a, b, 0.55)); } c.fill(rect(x0 + 2.0 * d, y0, 12.0 * d, d), a); c.fill(rect(x0 + 2.0 * d, y0 + 15.0 * d, 12.0 * d, d), b); pixels(c, sym, cx, cy, r.w * 0.66, white); }
         4 => {
             let d = (r.w * 0.96 * c.scale / 16.0).round().max(1.0); let (x0, y0, d) = ((cx * c.scale - 8.0 * d).round() / c.scale, (cy * c.scale - 8.0 * d).round() / c.scale, d / c.scale); let s = art(match id { "devshell" | "claude-code" | "codex" => "terminal", i => i }).as_bytes();
             // neighbours of one color are drawn as one bar
