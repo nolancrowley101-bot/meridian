@@ -43,7 +43,8 @@ fn devices() -> Vec<(String, String)> {
 }
 /// Opens the images and tells the kernel where modules and firmware are.
 pub fn open() {
-    if !crate::init::image("drivers", "Drivers were") { return; } let hw = crate::init::image("hardware", "The hardware services were"); let _ = fs::write("/proc/sys/kernel/modprobe", "/usr/bin/modprobe");
+    if !crate::init::image("drivers", "Drivers were") { return; } let hw = crate::init::image("hardware", "The hardware services were"); // the image is the same everywhere, so the number in it is covered with one of this computer's own, new at every start
+    if hw && fs::write("/run/machine-id", format!("{}\n", fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap_or_default().trim().replace('-', ""))).is_ok() { crate::init::mnt("/run/machine-id", &format!("{HW}/etc/machine-id"), "", libc::MS_BIND, ""); } let _ = fs::write("/proc/sys/kernel/modprobe", "/usr/bin/modprobe");
     if hw { let _ = fs::write("/sys/module/firmware_class/parameters/path", format!("{HW}/lib/firmware")); for d in ["dev", "proc", "sys", "run", "tmp"] { mnt(&format!("/{d}"), &format!("{HW}/{d}"), "", libc::MS_BIND | libc::MS_REC, ""); } mnt("tmpfs", &format!("{HW}/var/lib"), "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "mode=755"); }
 }
 /// The graphics card comes before the desktop starts, because its driver takes the screen over from the simple one.

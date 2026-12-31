@@ -269,8 +269,7 @@ fn tools() {
     let up = if Path::new("/data/.meridian").exists() { "/data" } else { let d = "/run/linux"; let _ = fs::create_dir_all(d); if !mnt("tmpfs", d, "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, "size=60%,mode=755") { return log("There is no room for the developer tools"); } d };
     let (over, work) = layer(up); for d in [&over, &work] { let _ = fs::create_dir_all(d); }
     if !mnt("linux", "/linux", "overlay", libc::MS_NOSUID | libc::MS_NODEV, &format!("lowerdir=/usr/lib/devtools,upperdir={over},workdir={work}")) { return log(&format!("The developer tools could not be opened: {}", std::io::Error::last_os_error())); }
-    // newer AI tools than the ones in the image, from an update
-    if let Some(p) = crate::update::ai_tools() { for at in ["/usr/lib/devtools/opt/ai", "/linux/opt/ai"] { mnt(&p, at, "", libc::MS_BIND, ""); } }
+    if let Some(p) = crate::update::ai_tools() { crate::update::show_ai(&p); } std::thread::spawn(crate::update::claude);
     // scripts name the program that runs them by its full path, such as /bin/bash or /usr/bin/python3
     for n in fs::read_dir("/linux/.commands").into_iter().flatten().flatten() { for d in ["/usr/bin", "/bin"] { let to = Path::new(d).join(n.file_name()); if !to.exists() { let _ = fs::remove_file(&to); let _ = std::os::unix::fs::symlink(n.path(), to); } } }
     // programs expect every computer to have its own number
@@ -422,7 +421,7 @@ fn request(cmd: &str, arg: &str) -> Result<String, String> {
         "disks" => Ok(disks()),
         "drive" => { let (op, a) = arg.split_once(' ').unwrap_or((arg, "")); let (id, pw) = a.split_once('\n').unwrap_or((a, "")); match op { "open" => crate::drives::open(id.trim(), pw), "eject" => crate::drives::eject(id.trim()).map(|_| String::new()), _ => Err("Unknown request.".into()) } }
         "backup" => crate::backup::call(arg),
-        "update" => match arg.trim() { "" | "status" => Ok(crate::update::status()), "check" => start_job(|| { job(20, "Asking for new versions"); crate::update::check().map(|_| "Done".into()) }), "get" => start_job(crate::update::apply), "previous" => crate::update::previous().map(|_| String::new()), _ => Err("Unknown request.".into()) },
+        "update" => match arg.trim() { "" | "status" => Ok(crate::update::status()), "check" => start_job(|| { job(20, "Asking for new versions"); crate::update::check().map(|_| "Done".into()) }), "get" => start_job(crate::update::apply), "previous" => crate::update::previous().map(|_| String::new()), "claude" => Ok(crate::update::claude_status()), _ => Err("Unknown request.".into()) },
         "snap" => {
             let (op, a) = arg.trim().split_once(' ').unwrap_or((arg.trim(), "")); use crate::snaps::*;
             match op {
@@ -520,6 +519,8 @@ fn install(disk: &str, how: &str, pw: &str) -> Result<String, String> {
             let img = format!("/run/live/boot/{n}.img"); if !Path::new(&img).exists() { continue; } let Some(h) = list.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix(' ')) else { continue }; let to = format!("{d}/system/{n}-{h}.img");
             job(pc, say); if !Path::new(&to).exists() { let _ = fs::remove_file(format!("{to}.new")); fs::copy(&img, format!("{to}.new")).and_then(|_| fs::rename(format!("{to}.new"), &to)).map_err(e)?; } let _ = fs::remove_file(format!("{d}/system/{n}.img"));
         }
+        // Claude Code, if it was fetched while running from the disc
+        if let Some(h) = list.lines().find_map(|l| l.strip_prefix("ai ")) { let (from, to) = (format!("/run/linux/ai-{h}"), format!("{d}/system/ai-{h}")); if Path::new(&from).exists() && !Path::new(&to).exists() && run("/bin/busybox", &["cp", "-a", &from, &format!("{to}.new")]).is_ok() { let _ = fs::rename(format!("{to}.new"), &to); } }
         job(82, "Copying the system"); for x in ["a", "b", "vmlinuz", "system.img", "grubenv"] { let q = format!("{m}/{x}"); let _ = fs::remove_file(&q).or_else(|_| fs::remove_dir_all(&q)); } fs::create_dir_all(format!("{m}/a")).map_err(e)?;
         for (a, b) in [("install/BOOTX64.EFI", "EFI/BOOT/BOOTX64.EFI"), ("vmlinuz", "meridian/a/vmlinuz"), ("system.img", "meridian/a/system.img"), ("install/grub.cfg", "meridian/grub.cfg")] { fs::copy(format!("/run/live/boot/{a}"), format!("/run/target/esp/{b}")).map_err(e)?; }
         fs::write(format!("{m}/has-{}", env!("CARGO_PKG_VERSION")), "").and_then(|_| fs::write(format!("{m}/a/version"), env!("CARGO_PKG_VERSION"))).and_then(|_| fs::write(format!("{m}/a/images"), &list)).map_err(e)?; crate::update::write_env(&format!("{m}/grubenv"), &[("slot", "a"), ("try", "")])?;

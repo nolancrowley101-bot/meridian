@@ -19,6 +19,11 @@ impl Login {
     /// Whether there is a login at all. Whether it still works only shows when it is used.
     pub fn there(&self) -> bool { std::path::Path::new(&self.folder()).join(self.file).exists() }
     pub fn bundled(&self) -> bool { std::path::Path::new(&format!("{}/bin/{}", programs(), self.tool)).exists() }
+    /// Why it cannot be used yet, if it is not here. Claude Code is fetched from its maker after the first start.
+    pub fn missing(&self) -> Option<String> {
+        if self.bundled() { return None; } let s = if self.tool == "claude" { crate::wire::init_call("update claude").unwrap_or_default() } else { String::new() };
+        Some(match s.split_once(' ') { _ if s == "there" => return None, Some(("wait", p)) => format!("Claude Code is being fetched from Anthropic ({p}%). Try again in a moment."), Some(("fail", e)) => format!("Claude Code could not be fetched from Anthropic yet: {e} Meridian keeps trying."), _ => format!("{} is not on this system. Start Meridian from its disc or USB stick, or install it from there again.", self.program) })
+    }
     /// The command to sign in with, for Terminal. With `code`, a code is typed in on another device instead.
     pub fn begin(&self, code: bool) -> String { match (self.kind, code) { ("codex", true) => "linux-run codex login --device-auth", ("codex", _) => "linux-run codex login", _ => "linux-run claude auth login" }.into() }
     fn run(&self, a: &[&str]) -> Result<(bool, String), String> {
@@ -27,7 +32,7 @@ impl Login {
         let o = c.wait_with_output().map_err(|e| e.to_string())?; Ok((o.status.success(), format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))))
     }
     /// Who is signed in, in the program's own words, or why it cannot be used.
-    pub fn who(&self) -> Result<String, String> { if !self.there() { return Err(String::new()); } let (ok, t) = self.run(if self.kind == "codex" { &["login", "status"] } else { &["auth", "status"] })?; self.read(ok, &t) }
+    pub fn who(&self) -> Result<String, String> { if !self.there() { return Err(String::new()); } if let Some(e) = self.missing() { return Err(e); } let (ok, t) = self.run(if self.kind == "codex" { &["login", "status"] } else { &["auth", "status"] })?; self.read(ok, &t) }
     fn read(&self, ok: bool, t: &str) -> Result<String, String> {
         if self.kind == "codex" { let l = t.lines().map(str::trim).find(|l| l.starts_with("Logged in")).unwrap_or(""); return if l.contains("API key") { Err("Codex is signed in with an API key. Sign out, then sign in with ChatGPT.".into()) } else if ok && !l.is_empty() { Ok("Signed in".into()) } else { Err(String::new()) }; }
         let j = t.find('{').and_then(|a| Some(&t[a..=t.rfind('}')?])).and_then(|t| J::parse(t).ok()).unwrap_or_default(); if !j["loggedIn"].on() { return Err(String::new()); }

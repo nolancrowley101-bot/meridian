@@ -26,6 +26,17 @@ fn enter() -> Result<(), String> {
     if let Some(d) = cwd { let _ = std::env::set_current_dir(d); }
     Ok(())
 }
+/// Claude Code is not on Meridian's disc; the system fetches it from its maker when the computer is online. Whoever starts it
+/// before that sees how far it is, and it starts by itself when it is there.
+fn claude() {
+    use std::io::{IsTerminal, Write}; let home = std::env::var("HOME").unwrap_or_default(); if ["/linux/opt/ai/bin/claude".to_string(), format!("{home}/.local/bin/claude")].iter().any(|p| std::path::Path::new(p).exists()) { return; }
+    let tty = std::io::stderr().is_terminal(); let mut said = false; let mut bad = 0; loop {
+        let s = crate::wire::init_call("update claude").unwrap_or_else(|e| format!("fail {e}")); let (k, v) = s.split_once(' ').unwrap_or((&s, "")); if k == "there" { if said && tty { eprint!("\r\x1b[2K"); } return; }
+        if !tty { eprintln!("Claude Code is still being fetched from Anthropic."); std::process::exit(1) } if !said { eprintln!("Claude Code comes straight from its maker, Anthropic. This happens once."); said = true; }
+        if k == "fail" { bad += 1; if bad > 12 { eprintln!("\r\x1b[2KClaude Code could not be fetched: {v}\nMeridian keeps trying. Is this computer online?"); std::process::exit(1) } } else { bad = 0; }
+        eprint!("\r\x1b[2KDownloading Claude Code: {}", if k != "wait" { "waiting for the internet…".into() } else if v.len() < 2 { "connecting…".into() } else { format!("{v}%") }); let _ = std::io::stderr().flush(); std::thread::sleep(std::time::Duration::from_millis(700));
+    }
+}
 /// Programs with windows find each other through a message bus, for example to open a link in the Firefox that is already
 /// running. The first program that needs it starts it; it stays until the desktop ends.
 fn bus() {
@@ -38,6 +49,7 @@ fn bus() {
 /// `args` is the program and its arguments; empty means an interactive shell.
 pub fn run(args: &[String]) -> ! {
     if !std::path::Path::new("/linux/bin/busybox").exists() { eprintln!("No Linux packages are installed yet. Add one in Software, or run: pkg add <name>"); std::process::exit(1) }
+    if args.first().is_some_and(|a| a == "claude") { claude(); }
     if let Err(e) = enter() { eprintln!("linux-run: {e}"); std::process::exit(1) }
     bus(); let is = |p: &str| std::path::Path::new(p).exists(); let sh = if is("/bin/bash") { "/bin/bash" } else { "/bin/sh" }; let home = std::env::var("HOME").unwrap_or("/root".into());
     let a: Vec<&str> = if args.is_empty() { vec![sh, "-l"] } else { args.iter().map(|s| s.as_str()).collect() };

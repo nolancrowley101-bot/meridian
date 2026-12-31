@@ -1,5 +1,11 @@
 # What is new
 
+## 1.0.0
+- A disc image for everybody. Put it on a USB stick and try Meridian without installing it.
+- Claude Code now comes straight from Anthropic, as soon as the computer is online. The disc image does not contain it.
+- The licence texts of everything, and where its source is, are on the disc.
+- The updates page says more clearly when it could not look for a new version.
+
 ## 0.2.0
 - Meridian updates itself, keeps your files, and goes back by itself if a new version does not start.
 - Snapshots of your files and settings, every day and before agents' changes, to go back to.

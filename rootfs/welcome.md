@@ -58,7 +58,7 @@ bash and the full versions of the usual Linux commands:
 
     python3
     javac Hello.java && java Hello
-    claude
+    claude        (arrives by itself once you are online)
     codex
 
 # More apps

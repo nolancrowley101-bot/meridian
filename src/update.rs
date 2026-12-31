@@ -17,6 +17,7 @@ const HOME: &str = "https://github.com/nolancrowley101-bot/meridian/releases/";
 const NPM: &str = "https://registry.npmjs.org/";
 const ESP: &str = "/run/esp";
 pub const SYSTEM: &str = "/data/system";
+const TOOLS: &str = "/usr/lib/devtools/opt/ai";
 fn source() -> String { fs::read_to_string("/data/etc/update-source").ok().map(|s| s.trim().to_string()).filter(|s| s.starts_with("http")).unwrap_or(format!("{HOME}latest/download/meridian.json")) }
 fn base() -> String { let s = source(); if s.starts_with(HOME) { HOME.into() } else { s[..=s.rfind('/').unwrap()].into() } }
 
@@ -48,8 +49,14 @@ pub fn image(name: &str) -> Option<String> {
     let list = fs::read_to_string("/etc/meridian/images").unwrap_or_default(); if let Some(p) = wants(&list, name).map(|h| format!("{SYSTEM}/{name}-{h}.img")).filter(|p| Path::new(p).exists()) { return Some(p); }
     let mut v: Vec<(std::time::SystemTime, String)> = fs::read_dir(SYSTEM).into_iter().flatten().flatten().filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n == format!("{name}.img") || (n.starts_with(&format!("{name}-")) && n.ends_with(".img")) }).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path().to_string_lossy().into_owned()))).collect(); v.sort(); v.pop().map(|v| v.1)
 }
-/// Newer copies of the AI tools than the ones in the developer tools, if an update brought some.
+/// The AI tools of this version that are not in the developer tools: Claude Code, once it is here, or all of them from an update.
 pub fn ai_tools() -> Option<String> { wants(&fs::read_to_string("/etc/meridian/images").unwrap_or_default(), "ai").map(|h| format!("{SYSTEM}/ai-{h}")).filter(|p| Path::new(&format!("{p}/bin/claude")).exists()) }
+/// Put them in their place, for Meridian's agents and for Terminal.
+pub fn show_ai(p: &str) {
+    // what an update brings replaces everything; Claude Code alone is laid over the Codex from the disc
+    let (at, both) = (TOOLS, Path::new(&format!("{p}/node_modules/@openai")).exists()); let ok = if both { mnt(p, at, "", libc::MS_BIND, "") } else { mnt("ai", at, "overlay", libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV, &format!("lowerdir={p}:{at}")) };
+    if ok && Path::new("/linux/opt/ai").exists() { mnt(at, "/linux/opt/ai", "", libc::MS_BIND, ""); }
+}
 fn sweep() {
     let mut keep = fs::read_to_string("/etc/meridian/images").unwrap_or_default(); let _ = with_esp(|m| { keep += &fs::read_to_string(format!("{m}/{}/images", other())).unwrap_or_default(); Ok(()) });
     let hashes: Vec<&str> = keep.lines().filter_map(|l| l.split_whitespace().nth(1)).collect(); if hashes.is_empty() { return; }
@@ -80,7 +87,7 @@ pub fn fetcher(url: &str, from: u64) -> Result<(), String> {
         let mut h = vec![("Accept", "*/*".to_string())]; if from > 0 { h.push(("Range", format!("bytes={from}-"))); }
         let mut r = request("GET", &u, &h, None, Opts { total: std::time::Duration::from_secs(4 * 3600), ..Default::default() })?;
         if (300..400).contains(&r.status) { u = u.join(r.header("location").ok_or("The server sent a page without an address.")?)?; if safe && !u.tls { return Err("The server pointed to a place without encryption.".into()); } continue; }
-        if r.status == 404 { return Err("No new version has been published yet.".into()); } if r.status != if from > 0 { 206 } else { 200 } { return Err(format!("The server answered with code {}.", r.status)); }
+        if r.status == 404 { return Err(if url.ends_with(".json") { "No new version has been published yet." } else { "The server does not have this file any more." }.into()); } if r.status != if from > 0 { 206 } else { 200 } { return Err(format!("The server answered with code {}.", r.status)); }
         let mut o = std::io::stdout().lock(); return r.copy(&mut o).map_err(|e| format!("The download stopped: {e}"));
     } Err("The server kept pointing somewhere else.".into())
 }
@@ -134,6 +141,53 @@ fn get(url: &str, to: &str, size: u64, sum: &[u8], alg: &'static digest::Algorit
     if h.finish().as_ref() != sum { let _ = fs::remove_file(to); return Err("A downloaded file is damaged, so it was thrown away. Try again.".into()); }
     fs::File::open(to).and_then(|f| f.sync_all()).map_err(|e| e.to_string())
 }
+/// Download AI tools from their makers into the folder `to`, which appears only when it is complete.
+fn unpack(j: &J, to: &str, inn: &str, want: &dyn Fn(&str) -> bool, step: &mut dyn FnMut(u64), say: &dyn Fn()) -> Result<(), String> {
+    let new = format!("{inn}/ai"); let _ = fs::remove_dir_all(&new); fs::create_dir_all(format!("{new}/bin")).map_err(|e| e.to_string())?;
+    for a in j["ai"].arr().iter().filter(|a| want(a["path"].str())) {
+        let sum = crate::json::unbase64(a["sha512"].str()); let t = format!("{inn}/tool-{}.tgz", &hex(&sum)[..16]); get(a["url"].str(), &t, a["size"].int().max(0) as u64, &sum, &digest::SHA512, step)?; say();
+        let d = format!("{new}/node_modules/{}", a["path"].str()); fs::create_dir_all(&d).map_err(|e| e.to_string())?; run("/bin/busybox", &["tar", "-xzf", &t, "-C", &d, "--strip-components", "1", "-o"])?; let _ = fs::remove_file(&t);
+    }
+    for l in j["links"].obj() { let at = format!("{new}/node_modules/{}", l.1.str()); if l.0.chars().all(|c| c.is_ascii_lowercase()) && !l.1.str().starts_with('/') && Path::new(&at).exists() { let _ = std::os::unix::fs::symlink(format!("../node_modules/{}", l.1.str()), format!("{new}/bin/{}", l.0)); let _ = fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)); } }
+    let _ = fs::remove_dir_all(to); fs::rename(&new, to).map_err(|e| e.to_string())
+}
+
+// ---- Claude Code, which is not on the disc ----
+
+/// Only one download of the AI tools at a time.
+static AI: Mutex<()> = Mutex::new(());
+/// How far it is, in percent, or why it does not work at the moment; and whether somebody is waiting for it.
+static COMING: Mutex<(u32, String, bool)> = Mutex::new((0, String::new(), false));
+/// Claude Code belongs to Anthropic, so nobody else may hand it on. This version knows where Anthropic publishes it and its
+/// checksum (/etc/meridian/ai.json). As soon as the computer is online it is fetched from there: once to an installed
+/// system's disk, otherwise into memory. With updates off it waits until somebody wants to use it.
+pub fn claude() {
+    if Path::new(&format!("{TOOLS}/bin/claude")).exists() || !Path::new(TOOLS).exists() { return; } let mut wait = 5; let mut went = std::time::Instant::now();
+    loop {
+        if wanted() || COMING.lock().unwrap().2 { match claude_now() { Ok(()) => { COMING.lock().unwrap().0 = 100; return log(&format!("Claude Code is here after {} s", went.elapsed().as_secs())); } Err(e) => { let mut c = COMING.lock().unwrap(); if c.1 != e { log(&format!("Claude Code could not be fetched: {e}")); } c.1 = e; c.2 = false; } } } else { went = std::time::Instant::now(); }
+        // the network can take a moment after the start; whoever wants it now does not wait
+        for _ in 0..wait { std::thread::sleep(std::time::Duration::from_secs(1)); if COMING.lock().unwrap().2 { break; } } wait = (wait * 2).min(600);
+    }
+}
+fn claude_now() -> Result<(), String> {
+    let _one = AI.lock().unwrap_or_else(|e| e.into_inner()); if Path::new(&format!("{TOOLS}/bin/claude")).exists() { return Ok(()); }
+    let mut j = J::parse(&fs::read_to_string("/etc/meridian/ai.json").unwrap_or_default()).map_err(|_| "This version does not say where to get it.".to_string())?; let id = ai_id(&j).ok_or("This version does not say where to get it.")?;
+    let disk = installed() || Path::new("/data/.meridian").exists(); let dir = if disk { SYSTEM } else { "/run/linux" }; let to = format!("{dir}/ai-{id}"); let need = |p: &str| !Path::new(&format!("{TOOLS}/node_modules/{p}/package.json")).exists();
+    // a mirror of one's own has the same files under their last name
+    if base() != HOME { let b = base(); let v: Vec<J> = j["ai"].arr().iter().map(|a| { let mut a = a.clone(); let u = a["url"].str().rsplit('/').next().unwrap_or("").to_string(); a.set("url", format!("{b}{u}").as_str()); a }).collect(); j.set("ai", J::Arr(v)); }
+    let all = j["ai"].arr().iter().filter(|a| need(a["path"].str())).map(|a| a["size"].int().max(0) as u64).sum::<u64>().max(1); let room = room(dir);
+    if room < all * 4 { return Err(format!("There is not enough room {}: it needs {}.", if disk { "on the disk" } else { "in memory. Install Meridian on a disk, or give this computer more memory" }, crate::apps::size(all * 4))); }
+    let inn = format!("{dir}/claude-incoming"); fs::create_dir_all(&inn).map_err(|e| e.to_string())?; let mut done = 0u64; COMING.lock().unwrap().0 = 1;
+    unpack(&j, &to, &inn, &need, &mut |n| { done += n; let mut c = COMING.lock().unwrap(); c.0 = 1 + (done.min(all) * 95 / all) as u32; if n > 0 { c.1.clear(); } }, &|| {})?; let _ = fs::remove_dir_all(&inn); show_ai(&to);
+    if Path::new(&format!("{TOOLS}/bin/claude")).exists() { Ok(()) } else { Err("It was fetched, but could not be opened.".into()) }
+}
+fn room(p: &str) -> u64 { let mut s: libc::statvfs = unsafe { std::mem::zeroed() }; if unsafe { libc::statvfs(crate::init::c(p).as_ptr(), &mut s) } != 0 { return 0; } let disk = s.f_bavail * s.f_frsize; if p.starts_with("/data") { return disk; }
+    disk.min(fs::read_to_string("/proc/meminfo").unwrap_or_default().lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().split(' ').next()?.parse::<u64>().ok()).unwrap_or(0) * 1024) }
+/// For whoever wants to use it now: "there", "wait PERCENT", or "fail WHY".
+pub fn claude_status() -> String {
+    if Path::new(&format!("{TOOLS}/bin/claude")).exists() { return "there".into(); } if !Path::new(TOOLS).exists() { return "fail The developer tools were not found. Start Meridian from its disc or USB stick, or install it again.".into(); }
+    let mut c = COMING.lock().unwrap(); c.2 = true; if c.1.is_empty() { format!("wait {}", c.0) } else { format!("fail {}", c.1) }
+}
 pub fn apply() -> Result<String, String> {
     if !installed() { return Err("Install Meridian on this computer's disk first.".into()); } job(1, "Looking for the new version"); check()?; let j = state(|s| s.new.clone()); let v = j["version"].str().to_string(); if v.is_empty() { return Ok("Meridian is up to date.".into()); }
     let inn = format!("{SYSTEM}/incoming"); fs::create_dir_all(&inn).map_err(|e| e.to_string())?; let need = size(&j).max(1); let (free, _) = crate::snaps::room(); if free < need * 3 / 2 + (200 << 20) { return Err(format!("There is not enough room: the new version needs {}.", crate::apps::size(need * 3 / 2 + (200 << 20)))); }
@@ -143,12 +197,7 @@ pub fn apply() -> Result<String, String> {
         let (n, s) = (x["name"].str(), x["sha256"].str().to_lowercase()); let to = format!("{inn}/{n}-{}", &s[..16]); get(x["url"].str(), &to, x["size"].int() as u64, &bytes(&s), &digest::SHA256, &mut step)?;
         if let Some(b) = n.strip_suffix(".img").filter(|b| *b != "system") { fs::rename(&to, format!("{SYSTEM}/{b}-{}.img", &s[..16])).map_err(|e| e.to_string())?; }
     }
-    if !ai_there(&j) {
-        let id = ai_id(&j).unwrap(); let new = format!("{inn}/ai"); let _ = fs::remove_dir_all(&new); fs::create_dir_all(format!("{new}/bin")).map_err(|e| e.to_string())?;
-        for a in j["ai"].arr() { let t = format!("{inn}/tool.tgz"); let _ = fs::remove_file(&t); get(a["url"].str(), &t, a["size"].int().max(0) as u64, &crate::json::unbase64(a["sha512"].str()), &digest::SHA512, &mut step)?; let d = format!("{new}/node_modules/{}", a["path"].str()); fs::create_dir_all(&d).map_err(|e| e.to_string())?; job(84, "Unpacking the AI tools"); run("/bin/busybox", &["tar", "-xzf", &t, "-C", &d, "--strip-components", "1", "-o"])?; let _ = fs::remove_file(&t); }
-        for l in j["links"].obj() { if l.0.chars().all(|c| c.is_ascii_lowercase()) && !l.1.str().starts_with('/') { let _ = std::os::unix::fs::symlink(format!("../node_modules/{}", l.1.str()), format!("{new}/bin/{}", l.0)); let _ = fs::set_permissions(format!("{new}/bin/{}", l.0), std::os::unix::fs::PermissionsExt::from_mode(0o755)); } }
-        let to = format!("{SYSTEM}/ai-{id}"); let _ = fs::remove_dir_all(&to); fs::rename(&new, &to).map_err(|e| e.to_string())?;
-    }
+    let _one = AI.lock().unwrap_or_else(|e| e.into_inner()); if !ai_there(&j) { let id = ai_id(&j).unwrap(); unpack(&j, &format!("{SYSTEM}/ai-{id}"), &inn, &|_| true, &mut step, &|| job(84, "Unpacking the AI tools"))?; } drop(_one);
     job(88, "Keeping a snapshot of your files and settings"); let _ = crate::snaps::make("update", &format!("Before version {v}"));
     job(92, "Preparing the next start"); let o = other(); let part = |n: &str| j["files"].arr().iter().find(|x| x["name"].str() == n).map(|x| format!("{inn}/{n}-{}", &x["sha256"].str().to_lowercase()[..16])).unwrap();
     let images: String = j["files"].arr().iter().filter_map(|x| x["name"].str().strip_suffix(".img").filter(|n| *n != "system").map(|n| format!("{n} {}\n", &x["sha256"].str().to_lowercase()[..16]))).collect::<String>() + &ai_id(&j).map_or(String::new(), |h| format!("ai {h}\n"));

@@ -11,15 +11,32 @@ them from your phone, on a website this computer hosts.
 It updates itself and can go back, keeps a timeline if you want one, learns jobs you show it, builds small apps on request,
 listens when you hold two keys, encrypts its disk and backs up your files.
 
-Developer tools are installed: Python, Java, Node.js, C and C++, Git, Claude Code, Codex, Firefox and more.
+Developer tools are installed: Python, Java, Node.js, C and C++, Git, Codex, Firefox and more. Claude Code follows by itself as soon
+as the computer is online: it belongs to Anthropic, so Meridian fetches it from there instead of handing it on.
 
-The disc image is about 1.2 GB and starts on both BIOS and UEFI computers. The developer tools are 713 MB of that, drivers and firmware
-for real computers 225 MB, OpenClaw and Node.js 147 MB, speech recognition 64 MB, and Meridian itself with its kernel the rest.
+## Get it
+
+Download **`meridian.iso`** from the [newest release](https://github.com/nolancrowley101-bot/meridian/releases/latest). It is about 1 GB and starts on
+both BIOS and UEFI computers. The other files there are for computers that already have Meridian and update themselves, and the source of the parts it uses.
+
+You need a 64-bit PC with an Intel or AMD processor and 4 GB of memory (8 GB for Java, Firefox and agents at the same time). It does not run
+on phones, a Raspberry Pi or Macs with Apple's own chips.
+
+## Put it on a USB stick
+
+1. Write `meridian.iso` to a stick of 2 GB or more with [balenaEtcher](https://etcher.balena.io). **This erases the stick.** Rufus works too:
+   choose "DD image" when it asks. On Linux: `sudo dd if=meridian.iso of=/dev/sdX bs=4M conv=fsync`, with the stick's own name for `sdX`.
+2. Turn **Secure Boot off** in the PC's firmware settings. If it runs Windows with BitLocker, have the recovery key ready before you do.
+3. Start the PC from the stick. The key for the start menu is often F12, F11, F8 or Esc, right after switching on.
+4. Look around. Meridian runs from the stick and changes nothing on the PC's disk. What you save is gone after shutdown.
+5. To keep it, search for "Install Meridian" in the launcher. **Installing erases the whole disk you choose**, with everything on it, also Windows.
+   There is no installing next to another system. The disk needs at least 8 GB. Afterwards, take the stick out and restart.
+
+This was tested in an emulator, not on real PCs yet. Try it on a spare computer first, and please report what does not work.
 
 ## Try it in Hyper-V
 
-Put `meridian.iso` and `hyper-v/Start-Meridian.ps1` in the same folder. If the image came in parts (`meridian.iso.001` and so on), put
-all of them and `meridian.iso.sha256` there; the script joins them. In that folder, from PowerShell opened as administrator:
+Put `meridian.iso` and [`hyper-v/Start-Meridian.ps1`](hyper-v/Start-Meridian.ps1) in the same folder. In that folder, from PowerShell opened as administrator:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Start-Meridian.ps1
@@ -38,8 +55,8 @@ To set it up by hand instead: generation 2, **Secure Boot off**, 4 GB of memory 
 powershell -ExecutionPolicy Bypass -File .\Start-Meridian.ps1 -Upgrade
 ```
 
-That puts the new disc in. In Meridian, search for "Install Meridian", choose the disk, then "Update, Keep My Files". From 0.2.0 on,
-new versions arrive by themselves and need no disc.
+That puts the new disc in. In Meridian, search for "Install Meridian", choose the disk, then "Update, Keep My Files". An installed
+0.2.0 or newer gets new versions by itself and needs no disc.
 
 The machine is on Hyper-V's own network, which only the PC can see. To open its agent website from a phone at home, add `-Lan`, for a
 new or an existing machine. It uses Hyper-V's external switch, or makes one, which interrupts the PC's network for a few seconds.
@@ -191,12 +208,13 @@ In Terminal, or in Developer Shell (Super+Shift+T), which has bash and the full 
 Software, or `pkg add`, has more, such as Go, Rust, PHP and Gradle. The tools are one read-only file, `devtools.img`; what you add
 lies on top of it. `pip install`, `npm install -g` and `uv` put things in your home folder.
 
-Claude Code and Codex belong to their makers and have their own terms. Claude Code is not open source, so keep an image that
-contains it for yourself instead of passing it on. Neither updates itself here.
+Claude Code and Codex have their own terms. Codex is open source and on the disc. Claude Code is not, and only Anthropic may hand it out:
+Meridian downloads it (about 155 MB) from where Anthropic publishes it, checks it against a checksum, and keeps it on the disk, or in memory when it runs
+from a stick. `claude` in Terminal shows how far it is. With automatic updates off, that waits until you use it. Neither updates itself here; new versions of Meridian bring new ones.
 
 ## What was written for Meridian
 
-About 12,100 lines of Rust in `src/`, with outside libraries for two things: `libc`, the bindings for system calls, and `rustls` with its
+About 12,000 lines of Rust in `src/`, with outside libraries for two things: `libc`, the bindings for system calls, and `rustls` with its
 `aws-lc-rs`, which encrypt connections. Those are a deliberate exception: home-made encryption is not safe. The phone's page in `src/agent/web/`
 has to bring its own ChaCha20-Poly1305 (RFC 8439), because browsers keep theirs from pages without a certificate; the tests check it against others.
 
@@ -224,7 +242,7 @@ has to bring its own ChaCha20-Poly1305 (RFC 8439), because browsers keep theirs 
 - **OpenClaw** 2026.12.22, the agent framework, with the **Node.js** 26 it runs on and its libraries. They are in one read-only
   file, `openclaw.img`, with their licences inside under `/licenses`. Exact versions and checksums are in `openclaw/package-lock.json`
 - The **developer tools**: packages of [Alpine Linux](https://alpinelinux.org) 3.25, in a tree of their own that Meridian does not need
-  to run, with Claude Code and Codex from npm and Cloudflare's `cloudflared`. The list is in `devtools/packages`, the versions of the two in `devtools/package-lock.json`
+  to run, with Codex from npm and Cloudflare's `cloudflared`. Claude Code is fetched by each computer. The list is in `devtools/packages`, the versions of the two in `devtools/package-lock.json`
 - The **Inter** and **JetBrains Mono** fonts, and the US keyboard map text
 - Alpine's `apk` tool, its signing keys and the list of web certificate authorities, used for optional extra software and for the Node.js in `openclaw.img`
 

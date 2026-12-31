@@ -34,7 +34,7 @@ struct Plan { conf: J, env: Vec<(String, String)>, tools: J }
 const OWN: [&str; 12] = ["memory_search", "memory_get", "sessions_spawn", "sessions_yield", "subagents", "automations", "create_goal", "update_goal", "get_goal", "progress_card", "skills_search", "skills_read"];
 fn plan(p: &Provider, extra: &[J]) -> Result<Plan, String> {
     let key = service::key(&p.key()); let mut env = vec![]; let mut e = |k: &str, v: &str| env.push((k.to_string(), v.to_string()));
-    let sub = p.login(); if let Some(l) = sub { if !l.there() { return Err(format!("Sign in to {} in Settings, under Agents.", l.name)); } if !l.bundled() { return Err(format!("{} is not on this system. Start Meridian from its disc or USB stick, or install it from there again.", l.program)); } }
+    let sub = p.login(); if let Some(l) = sub { if !l.there() { return Err(format!("Sign in to {} in Settings, under Agents.", l.name)); } if let Some(e) = l.missing() { return Err(e); } }
     if p.model.is_empty() || p.url.is_empty() && sub.is_none() { return Err("Choose an AI model in Settings, under Agents.".into()); } if p.claude() && key.is_empty() { return Err("Add a key for Claude in Settings, under Agents.".into()); } if sub.is_none() { p.at("")?; }
     let name = format!("{}/{}", match p.kind.as_str() { "claude" | "claude-code" => "anthropic", "codex" => "openai", _ => "own" }, p.model);
     // a small model has no room for the long descriptions of schedules and helpers

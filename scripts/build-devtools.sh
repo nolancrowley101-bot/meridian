@@ -1,6 +1,8 @@
 #!/bin/bash
 # Packs the developer tools into one read-only image: a small Alpine Linux tree with the packages in devtools/packages, plus
-# Claude Code and Codex exactly as their makers publish them. It becomes the bottom layer of /linux, so `pkg` can add to it.
+# Codex exactly as its maker publishes it. It becomes the bottom layer of /linux, so `pkg` can add to it. Claude Code belongs to
+# Anthropic and may not be handed on, so it stays out of the image: every computer fetches it from its maker (src/update.rs).
+# The tree in build/devtools keeps it, for the tests.
 # Alpine's tool checks the signature of every package, npm checks the checksums in devtools/package-lock.json. Needs root.
 set -euo pipefail
 cd "$(dirname "$0")/.."; B=$PWD/build R=$PWD/build/devtools D=$PWD/devtools A=https://dl-cdn.alpinelinux.org/alpine/v3.25
@@ -37,5 +39,7 @@ find $R/usr/lib/python3* -depth -type d \( -name test -o -name tests -o -name id
 # parts only needed to build static copies of Python, GCC and Java themselves
 rm -rf $R/usr/lib/python3*/config-*/libpython*.a $R/usr/bin/lto-dump $R/usr/lib/jvm/*/jmods $R/usr/share/cmake/Help
 rm -f $R/usr/lib/python3*/EXTERNALLY-MANAGED # Python's own library is read-only here, so `pip install` goes to the user's folder
-mksquashfs $R $B/devtools.img.new -noappend -comp zstd -Xcompression-level ${LEVEL:-19} -b 1M -no-progress >> $L 2>&1; mv $B/devtools.img.new $B/devtools.img; echo $KEY > $B/devtools.key
+mksquashfs $R $B/devtools.img.new -noappend -comp zstd -Xcompression-level ${LEVEL:-19} -b 1M -no-progress -wildcards -e 'opt/ai/node_modules/@anthropic-ai/*' opt/ai/id >> $L 2>&1
+if unsquashfs -l $B/devtools.img.new | grep -E '@anthropic-ai/.|claude-code'; then echo "Claude Code is in the image; stopping." >&2; rm $B/devtools.img.new; exit 1; fi
+mv $B/devtools.img.new $B/devtools.img; echo $KEY > $B/devtools.key
 echo "devtools.img: $(du -h $B/devtools.img | cut -f1) compressed, $(du -sh $R | cut -f1) unpacked"

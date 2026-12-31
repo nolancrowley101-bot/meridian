@@ -1,6 +1,6 @@
 [package]
 name = "meridian"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2021"
 description = "Meridian OS userspace: init, window server, desktop shell, UI toolkit and apps"
 
