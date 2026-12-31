@@ -1,6 +1,8 @@
-"""Removes firmware that no driver here asks for. Arguments: folder of the modules, folder of the firmware."""
+"""Removes firmware that no driver here asks for. Arguments: folder of the modules, folder of the firmware,
+WHENCE, the list of the files that may be handed on."""
 import os, re, subprocess, sys
-mods, fw = sys.argv[1], sys.argv[2]
+mods, fw, whence = sys.argv[1:]
+listed = {m[1].replace('\\ ', ' ').strip() for l in open(whence, encoding='utf-8') if (m := re.match(r'(?:File|RawFile|Link): *"?([^"\n]+?)"?(?: *-> .*)?$', l))}
 ko = [os.path.join(d, f) for d, _, fs in os.walk(mods) for f in fs if f.endswith('.ko')]
 names = set()
 for i in range(0, len(ko), 200): names |= set(subprocess.run(['modinfo', '-F', 'firmware'] + ko[i:i + 200], capture_output=True, text=True).stdout.split())
@@ -35,9 +37,12 @@ for n in list(want):
         p = os.path.normpath(os.path.join(os.path.dirname(p), os.readlink(p))); r = os.path.relpath(p, fw)
         if r not in have: break
         want.add(r)
+# Alpine adds files for the Raspberry Pi and other small boards that are not in the list, so nobody says that they may be handed
+# on. The sound firmware (sof) and the radio rules come from projects of their own, with open licences
+odd = {n for n in want if bare(n) not in listed and not re.match(r'(intel|amd)/sof|regulatory\.db', n)}; want -= odd
 gone = 0
 for n, p in have.items():
     if n not in want: gone += 0 if os.path.islink(p) else os.path.getsize(p); os.unlink(p)
 for d, ds, fs in os.walk(fw, topdown=False):
     if not os.listdir(d): os.rmdir(d)
-print(f'firmware: kept {len(want)} files, removed {gone >> 20} MB')
+print(f'firmware: kept {len(want)} files, removed {gone >> 20} MB, {len(odd)} files without a licence')

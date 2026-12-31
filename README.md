@@ -220,13 +220,16 @@ has to bring its own ChaCha20-Poly1305 (RFC 8439), because browsers keep theirs 
 
 - The **Linux kernel** 6.18.71, compiled from kernel.org source with the options in `kernel/meridian.config`
 - **BusyBox** (command-line tools), **e2fsprogs** and **btrfs-progs** (format and check disks), **cryptsetup** (disk encryption), **musl** (C library), **GRUB** (starts the kernel)
-- For real computers: **wpa_supplicant**, **BlueZ**, **D-Bus**, **PipeWire** and WirePlumber, and the firmware files that makers publish for Linux. Speech is understood by **whisper.cpp**
+- For real computers: **wpa_supplicant**, **BlueZ**, **D-Bus**, **PipeWire** and WirePlumber, and the firmware files that makers publish for Linux (only those whose makers allow handing them on). Speech is understood by **whisper.cpp**
 - **OpenClaw** 2026.12.22, the agent framework, with the **Node.js** 26 it runs on and its libraries. They are in one read-only
   file, `openclaw.img`, with their licences inside under `/licenses`. Exact versions and checksums are in `openclaw/package-lock.json`
 - The **developer tools**: packages of [Alpine Linux](https://alpinelinux.org) 3.25, in a tree of their own that Meridian does not need
   to run, with Claude Code and Codex from npm and Cloudflare's `cloudflared`. The list is in `devtools/packages`, the versions of the two in `devtools/package-lock.json`
 - The **Inter** and **JetBrains Mono** fonts, and the US keyboard map text
 - Alpine's `apk` tool, its signing keys and the list of web certificate authorities, used for optional extra software and for the Node.js in `openclaw.img`
+
+Every release has the licence texts of all these parts (`licences.tar.xz`), the source archives of the programs compiled here, and
+`SOURCES.md`, which says where the source of the others is.
 
 ## Make it yours
 

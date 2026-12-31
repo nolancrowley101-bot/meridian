@@ -3,7 +3,8 @@
 #   ADDRESS  where the files will be found; without it, the release of this version on GitHub
 #   OLD.json the description of the release before; images that did not change are then taken from there
 # Files go to build/release. The developer tools are left out, because they contain Claude Code, which only Anthropic may
-# hand out: computers keep the ones they have, and fetch new versions of the AI tools from their makers.
+# hand out: computers keep the ones they have, and fetch new versions of the AI tools from their makers. Licence texts and the
+# source of the GPL programs that are compiled here go along.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); R=build/release; rm -rf $R; mkdir -p $R
@@ -18,4 +19,5 @@ for n in ['vmlinuz', 'system.img', 'drivers.img', 'hardware.img', 'openclaw.img'
 notes = [l[2:].strip() for l in open('NEWS.md').read().split('\n## ')[1].splitlines() if l.startswith('- ')]; assert open('NEWS.md').read().split('\n## ')[1].startswith(os.environ['V']), 'NEWS.md has no entry for this version'
 json.dump({'version': os.environ['V'], 'date': time.strftime('%Y-%m-%d'), 'notes': notes, 'files': files, **json.load(open('build/ai.json'))}, open(r + 'meridian.json', 'w'), indent=1)
 P
+python3 -I scripts/licences.py $R $V
 ls -la $R | awk 'NR > 3 {print $NF": "$5" bytes"}'
